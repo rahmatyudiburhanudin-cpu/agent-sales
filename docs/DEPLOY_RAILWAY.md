@@ -87,7 +87,16 @@ Di device lain, buat ulang ketiga file `.env` dengan format template di bagian p
 3. Tunggu sampai Railway menandai domain **Active** (sertifikat TLS otomatis).
 
 ## Langkah 7 — Uji cost-gateway dari dalam Railway
-cost-gateway tidak punya URL publik (disengaja). Untuk menguji dari laptop:
+cost-gateway tidak punya URL publik (disengaja).
+
+**Cara cepat (tanpa CLI):** service `cost-gateway` → tab **Console** → klik area terminal → ketik
+```bash
+python -m app.cost_gateway.smoke            # agent penulis (kenari)
+python -m app.cost_gateway.smoke lead_classifier   # agent Claude
+```
+Menempel di terminal browser: **Ctrl+Shift+V** atau klik kanan → Paste (Ctrl+V biasa sering tidak jalan).
+
+**Alternatif dari laptop:**
 ```bash
 npm i -g @railway/cli
 railway login
