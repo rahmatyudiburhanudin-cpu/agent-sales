@@ -10,6 +10,7 @@ Endpoint:
 from __future__ import annotations
 
 import hmac
+from contextlib import asynccontextmanager
 import logging
 import os
 from typing import Any
@@ -31,7 +32,15 @@ from .llm_openai import call_openai_compatible
 from .money import StaleFxError
 from .pricing import PriceNotConfigured
 
-app = FastAPI(title="ara cost-gateway", docs_url=None, redoc_url=None, openapi_url=None)
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    from .cron import start_background
+    if os.environ.get("COSTGW_DATABASE_URL"):
+        start_background(dsn(), get_publisher())  # aktif hanya bila COSTGW_CRON=1
+    yield
+
+
+app = FastAPI(title="ara cost-gateway", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 log = logging.getLogger("cost_gateway")
 _publisher: Publisher | None = None
 

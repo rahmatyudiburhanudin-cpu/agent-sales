@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **144 lolos** (10 `ara_common` + 134 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **150 lolos** (10 `ara_common` + 140 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -56,7 +56,8 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] `main.py`: FastAPI internal `GET /health`, `POST /v1/llm/complete` (Bearer token service), pemetaan error → HTTP
 - [x] Tes: reserve/settle, prioritas, **2 reservasi paralel → tepat 1 lolos**, pergantian bulan, HTTP, bootstrap
 - [x] Uji live via kenari (`qwen4-35b-a3b-uncensored`, data dummy): reserve → panggil → settle → ledger berhasil
-- [ ] Cron di dalam cost-gateway: sweeper reservasi kedaluwarsa, ambil kurs JISDOR harian, cek saldo provider, rekonsiliasi internal malam, ringkasan biaya mingguan (§6.2)
+- [x] Cron di dalam cost-gateway (§6.2) `app/cost_gateway/cron.py`, thread latar tiap 60 dtk bila `COSTGW_CRON=1`, tiap job `pg_try_advisory_lock`: **sweeper** reservasi LLM kedaluwarsa → settle sebesar estimasi (expired/UNKNOWN, `stop_reason=expired_estimate`); **kurs harian** → `fx_rates` (sumber **ECB via Frankfurter**, karena JISDOR tidak punya API resmi — *menyimpang dari §6.8, perlu persetujuan*; source dicatat); **kurs basi > 3 hari** → notifikasi (maks 1x/hari); **ringkasan mingguan** Senin 08:00 WIB → notifikasi admin. Dedupe lintas restart: tabel baru `cron_runs` (migrasi 0004). Tes `test_cost_gateway_cron.py` (6)
+- [ ] Cron cost-gateway lanjutan: cek saldo provider (Anthropic tanpa API saldo → dari `credit_topups` − pemakaian), rekonsiliasi malam
 - [~] Endpoint admin internal (§6.2): ubah limit budget ✅ (`/v1/admin/budget-limit`); `price_rates`, `fx_markup`, adjustment rekonsiliasi belum
 - [ ] Alert estimasi meleset > 3x (§6.3)
 - [x] Kirim notifikasi ke stream `notifications` (§6.7) — alert budget (lihat Sisa Fase 0)

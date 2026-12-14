@@ -80,7 +80,7 @@ def db(pg_cluster):
                     reply_templates, run_steps, pipeline_runs, messages, lead_identities, leads,
                     content_items, briefs, budget_reservations, budgets, ig_tokens, ig_accounts,
                     brands, users, knowledge_versions, retention_runs, price_rates, fx_rates,
-                    provider_config, credit_topups, agents RESTART IDENTITY CASCADE""")
+                    provider_config, credit_topups, agents, cron_runs RESTART IDENTITY CASCADE""")
     conn.close()
 
 

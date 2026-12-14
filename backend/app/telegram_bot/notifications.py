@@ -36,6 +36,18 @@ def format_notification(ev: dict[str, Any]) -> str | None:
                     if ev["scope"] != "lead_cap" else "Jatah balasan lead hampir habis.")
         return (f"{head}\nTerpakai {rupiah(used)} dari {rupiah(limit)}.\n{body}\n\n"
                 f"Naikkan limit: /setlimit {ev['scope'].replace('_cap', '')} <nominal> · cek: /cost")
+    if ev.get("kind") == "fx_stale":
+        last = ev.get("last_date") or "belum pernah"
+        return (f"⚠️ Kurs USD→IDR basi (terakhir: {last}).\nJob kurs harian gagal. Setelah 5 hari tanpa kurs, "
+                "cost-gateway MENOLAK semua panggilan AI (fail closed). Cek log cost-gateway.")
+    if ev.get("kind") == "weekly_cost":
+        lines = [f"📊 Ringkasan biaya AI minggu {ev['week']}", f"Total 7 hari: {rupiah(ev['total_idr'])}", ""]
+        lines.append("Per layanan:")
+        lines += [f"  {r['key']}: {rupiah(r['cost_idr'])} · {r['calls']}x" for r in ev["by_service"]] or ["  (tidak ada)"]
+        lines.append("Per agent:")
+        lines += [f"  {r['key']}: {rupiah(r['cost_idr'])} · {r['calls']}x" for r in ev["by_agent"]] or ["  (tidak ada)"]
+        lines += ["", "Detail: /cost"]
+        return "\n".join(lines)
     return None
 
 
