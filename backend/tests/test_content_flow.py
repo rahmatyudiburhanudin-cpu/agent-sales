@@ -191,3 +191,9 @@ def test_content_notifications_format():
     assert "Konten #3 gagal" in t and "• CTA" in t
     b = format_notification({"kind": "content_blocked", "content_id": 3, "step": "WRITING"})
     assert "WRITING" in b and "/setlimit" in b
+
+
+def test_expiry_shown_in_wib():
+    text, _ = ui.approval_message({"id": 1, "subject_id": 2, "status": "PENDING", "hash_prefix": "0" * 16,
+                                   "expires_at": "2026-12-21T09:27:00+00:00", "payload": {"text": "x"}})
+    assert "21-12-2026 16:27 WIB" in text

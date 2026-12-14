@@ -9,7 +9,9 @@ Isi yang ditampilkan SELALU diambil dari api (payload yang di-hash), bukan dari 
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -27,8 +29,9 @@ STATUS_LABEL = {"APPROVED": "✅ Disetujui", "REJECTED": "❌ Ditolak", "REVISIO
 def approval_message(v: dict[str, Any]) -> tuple[str, Rows | None]:
     p = v["payload"]
     head = f"📝 Konten #{v['subject_id']} menunggu persetujuan (approval #{v['id']})"
+    exp = datetime.fromisoformat(v["expires_at"]).astimezone(ZoneInfo("Asia/Jakarta"))
     meta = (f"Format: {p.get('format', '-')} · Foto: {len(p.get('asset_keys') or [])} · "
-            f"Berlaku s/d {v['expires_at'][:16].replace('T', ' ')}")
+            f"Berlaku s/d {exp:%d-%m-%Y %H:%M} WIB")
     text = f"{head}\n\n{p.get('text') or ''}\n\n{meta}"
     if v["status"] != "PENDING":
         who = f" oleh {v['decided_by']}" if v.get("decided_by") else ""
