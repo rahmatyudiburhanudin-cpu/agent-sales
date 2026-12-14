@@ -1,6 +1,6 @@
 # ARA Sales Agent
 
-Multi-agent AI untuk tim sales)**:
+**Multi-agent AI untuk tim sales)**:
 - **Konten Instagram** feed/carousel: brief → Analis → Penulis → QA → disetujui manusia → posting.
 - **Balasan lead** dari DM dan komentar Instagram (Fase 1, menunggu Meta App).
 
