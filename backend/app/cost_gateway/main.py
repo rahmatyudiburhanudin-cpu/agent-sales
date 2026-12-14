@@ -9,6 +9,7 @@ Endpoint:
 """
 from __future__ import annotations
 
+import dataclasses
 import hmac
 from contextlib import asynccontextmanager
 import logging
@@ -84,6 +85,8 @@ class CompleteRequest(BaseModel):
     step_id: int | None = None
     lead_id: int | None = None
     content_id: int | None = None
+    # retry setelah OUTPUT_TRUNCATED (§6.3): max_tokens ×2, sekali (dibatasi 1–2)
+    max_tokens_multiplier: int = Field(default=1, ge=1, le=2)
 
 
 def load_agent(conn: psycopg.Connection, role: str) -> AgentConfig:
@@ -143,6 +146,8 @@ def complete(req: CompleteRequest) -> dict[str, Any]:
     ids = dict(run_id=req.run_id, step_id=req.step_id, lead_id=req.lead_id, content_id=req.content_id)
     with psycopg.connect(dsn(), autocommit=True) as conn:
         agent = load_agent(conn, req.agent_role)
+        if req.max_tokens_multiplier > 1:
+            agent = dataclasses.replace(agent, max_tokens=agent.max_tokens * req.max_tokens_multiplier)
         try:
             if agent.provider == "claude":
                 client = anthropic.Anthropic(api_key=get_secret("anthropic_api_key"))

@@ -110,7 +110,7 @@ def test_budget_blocked_then_resume_from_same_step(brief, db, as_role):
 
 
 def test_llm_error_fails_run(brief, db, as_role):
-    llm = FakeLLM(analis=[LLMError("422 OUTPUT_TRUNCATED")])
+    llm = FakeLLM(analis=[LLMError("422 MODEL_REFUSED")])
     conn, ctx, rid, cid = _run(as_role, brief, llm)
     assert resume_run(ctx, rid) == "FAILED"
     assert db.execute("SELECT status, error FROM run_steps").fetchone()[0] == "failed"
@@ -136,3 +136,16 @@ def test_knowledge_pack_skips_readme(tmp_path):
     (tmp_path / "01-a.md").write_text("A", encoding="utf-8")
     assert build_pack(tmp_path) == "A\n\nB"
     assert "DUMMY" in build_pack()                                      # knowledge/ repo = dummy
+
+
+def test_truncated_output_retried_once_with_double_tokens(brief, db, as_role):
+    llm = FakeLLM(analis=[ANALYSIS], penulis=[LLMError("422 OUTPUT_TRUNCATED"), DRAFT], qa=[OK])
+    conn, ctx, rid, cid = _run(as_role, brief, llm)
+    assert resume_run(ctx, rid) == "AWAITING_APPROVAL"
+    assert llm.calls[2][2]["max_tokens_multiplier"] == 2 and "max_tokens_multiplier" not in llm.calls[1][2]
+
+
+def test_truncated_twice_fails(brief, db, as_role):
+    llm = FakeLLM(analis=[ANALYSIS], penulis=[LLMError("422 OUTPUT_TRUNCATED"), LLMError("422 OUTPUT_TRUNCATED")])
+    conn, ctx, rid, cid = _run(as_role, brief, llm)
+    assert resume_run(ctx, rid) == "FAILED"

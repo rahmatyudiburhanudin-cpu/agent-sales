@@ -74,3 +74,9 @@ def test_bootstrap_is_idempotent_and_creates_login(pg_cluster, monkeypatch):
     bootstrap(admin)          # ALTER password, tetap anggota api_role
     with psycopg.connect(admin) as c:
         assert c.execute("SELECT pg_has_role('app_api','api_role','MEMBER')").fetchone()[0]
+
+
+def test_max_tokens_multiplier_bounded(api):
+    h = {"Authorization": f"Bearer {TOKEN}"}
+    assert api.post("/v1/llm/complete", json=dict(BODY, max_tokens_multiplier=3), headers=h).status_code == 422
+    assert api.post("/v1/llm/complete", json=dict(BODY, max_tokens_multiplier=0), headers=h).status_code == 422

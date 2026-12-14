@@ -56,7 +56,14 @@ def _step(ctx: Ctx, run_id: int, content_id: int, role: str, system: str, user: 
         "INSERT INTO run_steps (run_id, agent_role, status, input_json) VALUES (%s, %s, 'running', %s) RETURNING id",
         (run_id, role, json.dumps({"user": user, "prompt_version": prompts.PROMPT_VERSION}))).fetchone()[0]
     try:
-        reply = ctx.llm.complete(role, system, user, run_id=run_id, step_id=sid, content_id=content_id)
+        try:
+            reply = ctx.llm.complete(role, system, user, run_id=run_id, step_id=sid, content_id=content_id)
+        except LLMError as e:
+            if "OUTPUT_TRUNCATED" not in str(e) or isinstance(e, BudgetBlocked):
+                raise
+            # §6.3: output terpotong → ulangi SEKALI dengan max_tokens ×2; masih terpotong → gagal
+            reply = ctx.llm.complete(role, system, user, run_id=run_id, step_id=sid, content_id=content_id,
+                                     max_tokens_multiplier=2)
         out = parse_json(reply.text)
     except LLMError as e:
         ctx.conn.execute("UPDATE run_steps SET status = %s, error = %s, finished_at = now() WHERE id = %s",
