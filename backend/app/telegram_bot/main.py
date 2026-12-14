@@ -4,7 +4,7 @@
 
 Secret: telegram_bot_token. Env: API_URL (default http://localhost:8000), API_SERVICE_TOKEN.
 Semua identitas dicek oleh api dari `from_user.id`. Hanya chat pribadi.
-Fase 0: /start, /cost, /setlimit (admin, dengan tombol konfirmasi). Approval, /brief, notifikasi stream menyusul (Fase 1–2).
+Fase 0: /start, /menu (tombol), /cost, /setlimit (admin, konfirmasi), /help. Approval, /brief, notifikasi stream menyusul (Fase 1–2).
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import logging
 import os
 
 import httpx
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, filters
 
 from app.core.secrets import get_secret
@@ -71,10 +71,7 @@ async def reply_for(api: ApiClient, command: str, telegram_user_id: int) -> str:
     try:
         if command == "start":
             u = await api.me(telegram_user_id)
-            return (f"Halo {u['name']} ({u['role']}). Bot ARA Sales Agent siap.\n"
-                    "Perintah:\n/cost — pemakaian & budget AI bulan ini"
-                    + ("\n/setlimit — ubah limit budget (contoh: /setlimit total 500rb)"
-                       if u["role"] == "admin" else ""))
+            return f"Halo {u['name']} ({u['role']}). Bot ARA Sales Agent siap."
         if command == "cost":
             return format_cost(await api.cost(telegram_user_id))
     except ApiError as e:
@@ -132,46 +129,79 @@ async def setlimit_confirm(api: ApiClient, telegram_user_id: int, scope: str, am
             f"Terpakai {rupiah(r['used_idr'])} ({pct:.1f}%). Tercatat di audit log.")
 
 
-def build_app(token: str, api: ApiClient) -> Application:
-    application = Application.builder().token(token).build()
+def _markup(rows) -> InlineKeyboardMarkup | None:
+    if not rows:
+        return None
+    return InlineKeyboardMarkup([[InlineKeyboardButton(t, callback_data=d) for t, d in row] for row in rows])
 
-    def handler(command: str):
-        async def _h(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-            if update.effective_user is None or update.effective_message is None:
-                return
-            text = await reply_for(api, command, update.effective_user.id)
-            await update.effective_message.reply_text(text)
-        return _h
+
+def build_app(token: str, api: ApiClient) -> Application:
+    from .menu import COMMANDS, HELP_TEXT, handle_callback
+
+    async def post_init(app: Application) -> None:
+        # tombol "Menu" bawaan Telegram di sebelah kolom ketik
+        await app.bot.set_my_commands([BotCommand(c, d) for c, d in COMMANDS])
+
+    application = Application.builder().token(token).post_init(post_init).build()
+
+    async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if update.effective_user is None or update.effective_message is None:
+            return
+        greeting = await reply_for(api, "start", update.effective_user.id)
+        if not greeting.startswith("Halo"):
+            await update.effective_message.reply_text(greeting)
+            return
+        text, rows = await handle_callback(api, update.effective_user.id, "menu|home")
+        await update.effective_message.reply_text(f"{greeting}\n\n{text}", reply_markup=_markup(rows))
+
+    async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if update.effective_user is None or update.effective_message is None:
+            return
+        text, rows = await handle_callback(api, update.effective_user.id, "menu|home")
+        await update.effective_message.reply_text(text, reply_markup=_markup(rows))
+
+    async def help_(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if update.effective_message is not None:
+            await update.effective_message.reply_text(HELP_TEXT,
+                                                      reply_markup=_markup([[("📋 Buka menu", "menu|home")]]))
+
+    async def cost(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if update.effective_user is None or update.effective_message is None:
+            return
+        text = await reply_for(api, "cost", update.effective_user.id)
+        await update.effective_message.reply_text(text, reply_markup=_markup([[("📋 Menu", "menu|home")]]))
 
     async def setlimit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if update.effective_user is None or update.effective_message is None:
             return
-        text, confirm = await setlimit_prompt(api, update.effective_user.id, list(context.args or []))
-        markup = None
+        args = list(context.args or [])
+        if not args:  # tanpa argumen → langsung ke pilihan scope bertombol
+            text, rows = await handle_callback(api, update.effective_user.id, "menu|limit")
+            await update.effective_message.reply_text(text, reply_markup=_markup(rows))
+            return
+        text, confirm = await setlimit_prompt(api, update.effective_user.id, args)
+        rows = None
         if confirm:
             scope, amount = confirm
-            markup = InlineKeyboardMarkup([[
-                InlineKeyboardButton("✅ Ya, ubah", callback_data=f"lim|{scope}|{amount}"),
-                InlineKeyboardButton("Batal", callback_data="lim|cancel")]])
-        await update.effective_message.reply_text(text, reply_markup=markup)
+            rows = [[("✅ Ya, ubah", f"lim|{scope}|{amount}"), ("Batal", "lim|cancel")]]
+        await update.effective_message.reply_text(text, reply_markup=_markup(rows))
 
-    async def setlimit_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         q = update.callback_query
         if q is None or q.data is None:
             return
         await q.answer()
-        parts = q.data.split("|")
-        if len(parts) == 3 and parts[2].isdigit():
-            text = await setlimit_confirm(api, q.from_user.id, parts[1], int(parts[2]))
-        else:
-            text = "Dibatalkan. Limit tidak diubah."
-        await q.edit_message_text(text)  # tombol hilang → tidak bisa ditekan dua kali
+        text, rows = await handle_callback(api, q.from_user.id, q.data)
+        # pesan diganti → tombol lama hilang (konfirmasi tidak bisa ditekan dua kali)
+        await q.edit_message_text(text, reply_markup=_markup(rows))
 
     private = filters.ChatType.PRIVATE
-    application.add_handler(CommandHandler("start", handler("start"), filters=private))
-    application.add_handler(CommandHandler("cost", handler("cost"), filters=private))
+    application.add_handler(CommandHandler("start", start, filters=private))
+    application.add_handler(CommandHandler("menu", menu, filters=private))
+    application.add_handler(CommandHandler("help", help_, filters=private))
+    application.add_handler(CommandHandler("cost", cost, filters=private))
     application.add_handler(CommandHandler("setlimit", setlimit, filters=private))
-    application.add_handler(CallbackQueryHandler(setlimit_button, pattern=r"^lim\|"))
+    application.add_handler(CallbackQueryHandler(button, pattern=r"^(menu|lim|lim_s|lim_p)\|"))
     return application
 
 

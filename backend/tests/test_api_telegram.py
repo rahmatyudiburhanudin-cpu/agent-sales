@@ -236,3 +236,63 @@ def test_set_budget_limit_creates_and_validates(db, as_role):
                 dict(scope="total", limit_idr=100_000_001)]:
         with pytest.raises(InvalidBudget):
             set_budget_limit(conn, admin_user_id=1, **bad)
+
+
+# ------------------------------------------------------------------ menu bertombol
+from app.telegram_bot.menu import COMMANDS, handle_callback  # noqa: E402
+
+
+def _datas(rows):
+    return [d for row in rows for _, d in row]
+
+
+def test_menu_flow_admin_sets_limit_with_buttons(wired, db, as_role):
+    _admin(as_role("app_api"))
+    _seed_cost(db)
+
+    async def run():
+        c = _bot_client()
+        try:
+            out = []
+            for data in ["menu|home", "menu|limit", "lim_s|deepseek", "lim_p|deepseek|300000",
+                         "lim|deepseek|300000", "menu|cost", "menu|help"]:
+                out.append(await handle_callback(c, TG_ADMIN, data))
+            return out
+        finally:
+            await c.aclose()
+
+    home, scopes, amounts, confirm, done, cost, help_ = asyncio.run(run())
+    assert "menu|limit" in _datas(home[1]) and "menu|cost" in _datas(home[1])
+    assert "lim_s|lead_cap" in _datas(scopes[1])
+    assert "lim_p|deepseek|300000" in _datas(amounts[1])
+    assert _datas(confirm[1]) == ["lim|deepseek|300000", "lim|cancel"]
+    assert "Rp1 → Rp300.000" not in done[0] and "→ Rp300.000" in done[0]
+    assert db.execute("SELECT limit_idr FROM budgets WHERE scope='deepseek'").fetchone()[0] == 300_000
+    assert cost[0].startswith("💰 Biaya AI") and "Panduan" in help_[0]
+
+
+def test_menu_hides_limit_for_non_admin_and_blocks_forged_buttons(wired, db, as_role):
+    add_user(as_role("app_api"), name="Sales", email="s@contoh.id", role="approver", telegram_id=222)
+    _seed_cost(db)
+
+    async def run():
+        c = _bot_client()
+        try:
+            return [await handle_callback(c, 222, d) for d in ["menu|home", "lim_p|total|5000000",
+                                                                "lim|total|5000000"]] + \
+                   [await handle_callback(c, 999, "menu|cost")]
+        finally:
+            await c.aclose()
+
+    home, forged_p, forged_exec, stranger = asyncio.run(run())
+    assert "menu|limit" not in _datas(home[1])
+    assert "Hanya admin" in forged_p[0] and "Hanya admin" in forged_exec[0]
+    assert "belum terdaftar" in stranger[0] and stranger[1] is None
+    assert db.execute("SELECT limit_idr FROM budgets WHERE scope='total'").fetchone()[0] == 500_000
+
+
+def test_callback_data_fits_telegram_limit():
+    from app.telegram_bot.menu import PRESETS
+    longest = f"lim_p|lead_cap|{max(PRESETS)}"
+    assert len(longest.encode()) <= 64
+    assert all(len(c) <= 32 and len(d) <= 256 for c, d in COMMANDS)

@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **112 lolos** (10 `ara_common` + 102 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **115 lolos** (10 `ara_common` + 105 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -94,6 +94,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] Bot live di Railway (2026-12-14): service `api` dibuat lewat Railway CLI + GraphQL (`serviceInstanceUpdate`). **Pengecualian khusus staging:** batas trial Railway → api dan bot berjalan dalam SATU service (`bash -c 'uvicorn … & python -m app.telegram_bot.main & wait -n; exit 1'`, `API_URL=http://127.0.0.1:8000`). Kode tetap terpisah; di server sendiri tetap 2 container (§7). Admin #1 terdaftar via `railway ssh --service api -- python -m app.api.users add …`
 - [ ] Pisahkan telegram-bot menjadi service sendiri setelah upgrade Hobby (token bot hanya di service bot)
 - [x] `/setlimit <scope> <nominal>` (admin, tombol konfirmasi ✅/Batal; `500rb`, `1jt`, `1,5jt`): bot → api `/internal/telegram/budget-limit` (cek role admin) → cost-gateway `POST /v1/admin/budget-limit` (token **terpisah** `costgw_admin_token`, hanya api; token LLM worker ditolak). `app/cost_gateway/admin.py`: kunci 1 baris FOR UPDATE, buat baris bila belum ada, reset alert 80/100% bila pemakaian di bawah ambang baru, `audit_log budget_limit_set` (old/new). Maks Rp100 juta/scope. Tes +5
+- [x] Menu bot: tombol **Menu** bawaan Telegram (`set_my_commands`: /menu, /cost, /setlimit, /help) + menu bertombol (`app/telegram_bot/menu.py`): 💰 Biaya AI, ⚙️ Ubah limit (admin saja; scope → nominal preset → konfirmasi), ❓ Bantuan (penjelasan tiap fitur). Tombol palsu dari non-admin tetap ditolak api. Tes +3
 - [ ] Notifikasi budget 80%/100% ke Telegram (stream `notifications`, sekali per periode per scope) (§6.3)
 - [ ] Bot membaca stream `notifications` (alert budget 80%/100%, kurs basi, token IG) (§6.3)
 - [ ] Tes perilaku debounce ZSET (§4.2)
