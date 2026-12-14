@@ -1,9 +1,9 @@
 # Progres Implementasi — ARA Sales Agent
 
-> Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. File ini hanya mencatat **apa yang sudah dikerjakan**.
+> Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-11 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **83 lolos** (10 `ara_common` + 73 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **95 lolos** (10 `ara_common` + 85 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -19,7 +19,8 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 | webhook-receiver (signature Meta → stream Redis) | ✅ selesai, 6 tes |
 | Infra server sendiri (compose, Caddy, ACL Redis) | `[~]` file ada, **belum diuji dengan Docker** |
 | Staging Railway | `[~]` file config + panduan ada, **belum di-deploy** |
-| ig-gateway, worker/agents, bot Telegram, dashboard | `[ ]` belum |
+| ig-gateway: token terenkripsi + OAuth CLI + refresh | ✅ selesai, 12 tes; HTTP read/write belum |
+| worker/agents, bot Telegram, dashboard | `[ ]` belum |
 
 ---
 
@@ -78,7 +79,12 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [ ] Monitor eksternal (§9)
 
 ### Sisa Fase 0 lainnya
-- [ ] ig-gateway: `ig_tokens` terenkripsi Fernet (MultiFernet) + CLI OAuth Instagram Login (§4.4) — tabel sudah ada
+- [x] ig-gateway `tokens.py`: `ig_tokens` terenkripsi MultiFernet, `key_id` = sidik jari kunci aktif, tolak token kedaluwarsa/dicabut, `rotate_all` (rotasi tanpa downtime) (§4.4)
+- [x] ig-gateway `instagram_oauth.py`: URL izin (5 scope `instagram_business_*`, redirect `/oauth/ig`), tukar code → short → long-lived, refresh (tanpa app secret), baca `/me` — **verifikasi versi Graph API & nama scope di dokumentasi Meta saat app dibuat**
+- [x] ig-gateway `oauth_cli.py`: `start` / `finish --code` (app secret via getpass, tidak disimpan; akun harus sudah terdaftar di `ig_accounts`) / `refresh-due` (token kedaluwarsa ≤ 14 hari)
+- [x] Tes `backend/tests/test_ig_gateway.py` (12 tes, HTTP Meta di-mock)
+- [ ] ig-gateway HTTP internal: endpoint read (insight, komentar, DM, status, kuota) + write (publish/kirim write-ahead) — Fase 1–2
+- [ ] Cron refresh harian di dalam ig-gateway + alert H-14/H-3 ke stream `notifications`
 - [ ] Bot Telegram dasar (memanggil api dengan token service) + `/cost` (§3, §7)
 - [ ] Tes perilaku debounce ZSET (§4.2)
 - [ ] Halaman statis `/privacy` dan `/data-deletion` (§5.2)
@@ -125,7 +131,7 @@ python -m venv .venv
 # Windows: .venv/Scripts/pip   ·   Linux/macOS: .venv/bin/pip
 .venv/Scripts/pip install -e packages/ara_common -e "backend[test]"
 .venv/Scripts/python -m pytest packages/ara_common          # 10 tes
-cd backend && ../.venv/Scripts/python -m pytest              # 73 tes (+2 live dilewati)
+cd backend && ../.venv/Scripts/python -m pytest              # 85 tes (+2 live dilewati)
 ```
 
 ### Secret (buat ulang di device baru — tidak ada di repo)
