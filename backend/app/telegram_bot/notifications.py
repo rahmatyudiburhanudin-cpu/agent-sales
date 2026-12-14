@@ -36,6 +36,18 @@ def format_notification(ev: dict[str, Any]) -> str | None:
                     if ev["scope"] != "lead_cap" else "Jatah balasan lead hampir habis.")
         return (f"{head}\nTerpakai {rupiah(used)} dari {rupiah(limit)}.\n{body}\n\n"
                 f"Naikkan limit: /setlimit {ev['scope'].replace('_cap', '')} <nominal> · cek: /cost")
+    if ev.get("kind") == "ig_token_expiring":
+        icon = "⛔" if ev["stage"] <= 3 else "⚠️"
+        return (f"{icon} Token Instagram @{ev['username']} kedaluwarsa dalam {ev['days_left']} hari "
+                f"({(ev.get('expires_at') or '')[:10]}).\nRefresh otomatis belum berhasil. Bila sampai kedaluwarsa, "
+                "posting & balasan DM/komentar BERHENTI. Hubungkan ulang: python -m app.ig_gateway.oauth_cli start")
+    if ev.get("kind") == "ig_token_refresh_failed":
+        return (f"⚠️ Refresh token Instagram @{ev['username']} gagal hari ini. Token lama masih dipakai; "
+                "dicoba lagi besok. Cek log ig-gateway.")
+    if ev.get("kind") == "ig_token_dead":
+        why = "dicabut" if ev.get("revoked") else "sudah kedaluwarsa"
+        return (f"⛔ Token Instagram @{ev['username']} {why}. Posting & balasan DM/komentar BERHENTI.\n"
+                "Hubungkan ulang akun: python -m app.ig_gateway.oauth_cli start")
     if ev.get("kind") == "fx_stale":
         last = ev.get("last_date") or "belum pernah"
         return (f"⚠️ Kurs USD→IDR basi (terakhir: {last}).\nJob kurs harian gagal. Setelah 5 hari tanpa kurs, "

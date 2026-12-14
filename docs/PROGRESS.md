@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **150 lolos** (10 `ara_common` + 140 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **154 lolos** (10 `ara_common` + 144 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -91,7 +91,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] ig-gateway `oauth_cli.py`: `start` / `finish --code` (app secret via getpass, tidak disimpan; akun harus sudah terdaftar di `ig_accounts`) / `refresh-due` (token kedaluwarsa ≤ 14 hari)
 - [x] Tes `backend/tests/test_ig_gateway.py` (12 tes, HTTP Meta di-mock)
 - [ ] ig-gateway HTTP internal: endpoint read (insight, komentar, DM, status, kuota) + write (publish/kirim write-ahead) — Fase 1–2
-- [ ] Cron refresh harian di dalam ig-gateway + alert H-14/H-3 ke stream `notifications`
+- [x] Cron refresh harian ig-gateway + alert (§4.4) `app/ig_gateway/cron.py` (`python -m app.ig_gateway.cron once|loop`): refresh token ≤14 hari (token lama dipertahankan bila gagal), alert ke admin: refresh gagal (1x/hari), H-14 & H-3 (sekali per tanggal kedaluwarsa), token mati/dicabut (1x/hari). Dedupe `cron_runs`. Env `IGGW_DATABASE_URL`, `IGGW_REDIS_URL`. Tes +4 di `test_ig_gateway.py`. **Belum dijalankan di Railway** (menunggu Meta App + service ig-gateway)
 - [x] Bot Telegram dasar + `/cost` (§3, §7): `app/telegram_bot/` (python-telegram-bot, polling, chat pribadi saja, tanpa akses DB) → `app/api/main.py` endpoint internal `/internal/telegram/me|cost` (Bearer `api_service_token`, identitas dari `from_user.id` dicocokkan ke `users.telegram_user_id` aktif; tidak terdaftar → 403 + `audit_log telegram_denied`). `app/api/cost_summary.py`: budget periode, biaya hari ini/bulan ini per layanan & agent (Asia/Jakarta). CLI `python -m app.api.users add|list|set-telegram|deactivate` (password scrypt, tampil sekali). Tes `test_api_telegram.py` (9)
 - [x] Bot live di Railway (2026-12-14): service `api` dibuat lewat Railway CLI + GraphQL (`serviceInstanceUpdate`). **Pengecualian khusus staging:** batas trial Railway → api dan bot berjalan dalam SATU service (`bash -c 'uvicorn … & python -m app.telegram_bot.main & wait -n; exit 1'`, `API_URL=http://127.0.0.1:8000`). Kode tetap terpisah; di server sendiri tetap 2 container (§7). Admin #1 terdaftar via `railway ssh --service api -- python -m app.api.users add …`
 - [ ] Pisahkan telegram-bot menjadi service sendiri setelah upgrade Hobby (token bot hanya di service bot)

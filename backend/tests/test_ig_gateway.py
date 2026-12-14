@@ -136,3 +136,54 @@ def test_refresh_failure_keeps_old_token(iggw):
     http, _ = mock_meta(fail_refresh=True)
     assert refresh_due(c, http, now=NOW) == []
     assert get_token(c, acc, now=NOW) == "LONG"
+
+
+# ---------------------------------------------------------------- cron harian + alert (app/ig_gateway/cron.py)
+from app.core.notify import ListPublisher  # noqa: E402
+from app.ig_gateway.cron import daily  # noqa: E402
+from app.telegram_bot.notifications import format_notification  # noqa: E402
+
+
+def test_cron_refresh_ok_no_alert(iggw):
+    c, acc = iggw
+    save_token(c, acc, "LONG", NOW + timedelta(days=5))
+    http, _ = mock_meta()
+    pub = ListPublisher()
+    out = daily(c, http, pub, now=NOW)
+    assert out["refreshed"] == [acc] and pub.events == []           # token baru 60 hari → tidak ada alert
+
+
+def test_cron_refresh_failure_alerts_h14_then_h3_once(iggw):
+    c, acc = iggw
+    save_token(c, acc, "LONG", NOW + timedelta(days=10))
+    http, _ = mock_meta(fail_refresh=True)
+    pub = ListPublisher()
+    daily(c, http, pub, now=NOW)
+    assert [(e["kind"], e.get("stage")) for e in pub.events] == [("ig_token_refresh_failed", None),
+                                                                  ("ig_token_expiring", 14)]
+    daily(c, http, pub, now=NOW + timedelta(hours=2))                # hari yang sama → tidak dobel
+    assert len(pub.events) == 2
+    daily(c, http, pub, now=NOW + timedelta(days=8))                 # sisa 2 hari → H-3 sekali
+    kinds = [(e["kind"], e.get("stage")) for e in pub.events[2:]]
+    assert kinds == [("ig_token_refresh_failed", None), ("ig_token_expiring", 3)]
+    txt = format_notification(pub.events[-1])
+    assert "@aratechnology" in txt and "2 hari" in txt and "BERHENTI" in txt
+
+
+def test_cron_dead_token_alert_daily(iggw):
+    c, acc = iggw
+    save_token(c, acc, "LONG", NOW - timedelta(days=1))
+    http, calls = mock_meta()
+    pub = ListPublisher()
+    daily(c, http, pub, now=NOW)
+    daily(c, http, pub, now=NOW + timedelta(hours=1))
+    daily(c, http, pub, now=NOW + timedelta(days=1))
+    assert [e["kind"] for e in pub.events] == ["ig_token_dead", "ig_token_dead"]
+    assert "kedaluwarsa" in format_notification(pub.events[0]) and calls == []
+
+
+def test_cron_without_redis_still_refreshes(iggw):
+    c, acc = iggw
+    save_token(c, acc, "LONG", NOW + timedelta(days=5))
+    http, _ = mock_meta()
+    assert daily(c, http, None, now=NOW)["refreshed"] == [acc]

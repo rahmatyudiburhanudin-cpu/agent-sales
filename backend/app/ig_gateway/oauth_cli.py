@@ -46,8 +46,9 @@ def finish(conn: psycopg.Connection, http: httpx.Client, *, app_id: str, app_sec
 
 
 def refresh_due(conn: psycopg.Connection, http: httpx.Client, *, within: timedelta = REFRESH_WITHIN,
-                now: datetime | None = None) -> list[int]:
-    """Refresh token yang kedaluwarsa dalam `within`. Mengembalikan id akun yang di-refresh."""
+                now: datetime | None = None, failed: list[int] | None = None) -> list[int]:
+    """Refresh token yang kedaluwarsa dalam `within`. Mengembalikan id akun yang di-refresh;
+    akun yang gagal ditambahkan ke `failed` (bila diberikan). Token lama dipertahankan bila gagal."""
     now = now or datetime.now(timezone.utc)
     ids = [r[0] for r in conn.execute(
         "SELECT ig_account_id FROM ig_tokens WHERE revoked_at IS NULL AND expires_at IS NOT NULL "
@@ -56,8 +57,10 @@ def refresh_due(conn: psycopg.Connection, http: httpx.Client, *, within: timedel
     for account_id in ids:
         try:
             new = ig.refresh(http, get_token(conn, account_id, now=now), now=now)
-        except (ig.OAuthError, TokenUnavailable):
-            continue  # notifikasi Telegram ditangani pemanggil (stream notifications)
+        except (ig.OAuthError, TokenUnavailable, httpx.HTTPError):
+            if failed is not None:
+                failed.append(account_id)
+            continue  # notifikasi Telegram ditangani pemanggil (app/ig_gateway/cron.py)
         save_token(conn, account_id, new.access_token, new.expires_at)
         done.append(account_id)
     return done
