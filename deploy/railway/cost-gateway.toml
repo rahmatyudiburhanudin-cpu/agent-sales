@@ -1,3 +1,5 @@
+# CATATAN: Config-as-code Railway DEPRECATED untuk service baru (sejak 2026-08-28).
+# File ini hanya REFERENSI nilai; isi manual di Settings → Build/Deploy (lihat docs/DEPLOY_RAILWAY.md).
 # Railway config-as-code untuk service "cost-gateway".
 # Di dashboard Railway: Service → Settings → Config-as-code → path: deploy/railway/cost-gateway.toml
 # JANGAN buat public domain untuk service ini (internal saja, lewat private networking).

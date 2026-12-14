@@ -1,3 +1,5 @@
+# CATATAN: Config-as-code Railway DEPRECATED untuk service baru (sejak 2026-08-28).
+# File ini hanya REFERENSI nilai; isi manual di Settings → Build/Deploy (lihat docs/DEPLOY_RAILWAY.md).
 # Railway config-as-code untuk service "webhook-receiver" (satu-satunya service backend dengan public domain).
 # Path: deploy/railway/webhook-receiver.toml. Custom domain: hooks.agentsales.aratechnology.id
 

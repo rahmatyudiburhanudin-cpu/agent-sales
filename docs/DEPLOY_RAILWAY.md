@@ -11,6 +11,7 @@
 | `infra/secrets/railway/2-cost-gateway.env` | variable service cost-gateway (termasuk API key) | **Tidak** |
 | `infra/secrets/railway/3-webhook-receiver.env` | variable service webhook-receiver | **Tidak** |
 | `deploy/railway/seed_staging.sql` | kurs, tarif, budget, agent awal | Ya (tanpa secret) |
+| `deploy/railway/*.toml` | referensi nilai Build/Deploy (Config-as-code sudah deprecated untuk service baru) | Ya |
 
 Di device lain, buat ulang ketiga file `.env` dengan format template di bagian paling bawah dokumen ini.
 
@@ -28,13 +29,31 @@ Di device lain, buat ulang ketiga file `.env` dengan format template di bagian p
 2. Buka `infra/secrets/railway/1-shared.env`, **salin seluruh isinya**, tempel, klik **Update Variables**.
 
 ## Langkah 3 — Service `cost-gateway`
+> **Config-as-code Railway sudah deprecated**: service baru (dibuat setelah 2026-08-28) tidak bisa memakai file `deploy/railway/*.toml`. Pengaturan diisi manual di Settings. File `.toml` tetap disimpan sebagai referensi nilai.
+
 1. **+ Create** → **GitHub Repo** → pilih `MattYudha/AGENT-SALES` (izinkan akses Railway ke repo bila diminta).
-2. Klik service baru → **Settings**:
-   - **Service Name**: `cost-gateway`
-   - **Config-as-code / Railway Config File**: `deploy/railway/cost-gateway.toml`
-   - **Networking**: **JANGAN** klik *Generate Domain* (service ini internal saja).
-3. Tab **Variables** → **Raw Editor** → tempel seluruh isi `infra/secrets/railway/2-cost-gateway.env` → **Update Variables**.
-4. **Deploy**. Di log **Pre-deploy** harus muncul:
+2. Klik judul service di panel kanan → ganti nama menjadi **`cost-gateway`**.
+3. **Settings → Networking**: **JANGAN** klik *Generate Domain* (service ini internal saja).
+4. **Settings → Build**:
+
+   | Field | Isi |
+   |---|---|
+   | Builder | **Dockerfile** (bukan Railpack) |
+   | Dockerfile Path | `backend/Dockerfile` (alternatif: variable `RAILWAY_DOCKERFILE_PATH=backend/Dockerfile`) |
+   | Watch Paths | `/backend/**`, `/packages/**` |
+
+5. **Settings → Deploy**:
+
+   | Field | Isi |
+   |---|---|
+   | Pre-deploy Command | `python -m app.db.bootstrap` |
+   | Custom Start Command | `uvicorn app.cost_gateway.main:app --host :: --port 8100` |
+   | Healthcheck Path | `/health` (timeout `60`) |
+   | Restart Policy | On Failure, max retries `5` |
+
+6. Tab **Variables** → **Raw Editor** → tempel seluruh isi `infra/secrets/railway/2-cost-gateway.env` → **Update Variables**.
+   Di Shared Variables, `PAYLOAD_HMAC_KEY` boleh bertanda "!" (belum dipakai): cost-gateway memang tidak memerlukannya. Jangan share secret ke Postgres/Redis.
+7. **Deploy**. Di log **Pre-deploy** harus muncul:
    ```
    migrasi diterapkan: 0001_schema
    migrasi diterapkan: 0002_roles
@@ -47,13 +66,14 @@ Di device lain, buat ulang ketiga file `.env` dengan format template di bagian p
    Lalu healthcheck `/health` hijau.
 
 ## Langkah 4 — Service `webhook-receiver`
-1. **+ Create** → **GitHub Repo** → repo yang sama.
-2. **Settings**:
-   - **Service Name**: `webhook-receiver`
-   - **Railway Config File**: `deploy/railway/webhook-receiver.toml`
-   - **Networking** → **Generate Domain** (port **8080**). Kamu akan dapat `xxx.up.railway.app`.
-3. **Variables** → **Raw Editor** → tempel isi `infra/secrets/railway/3-webhook-receiver.env` → **Update Variables**.
-4. Deploy, lalu cek di browser: `https://<domain>.up.railway.app/health` → `{"status":"ok"}`.
+1. **+ Create** → **GitHub Repo** → repo yang sama → ganti nama menjadi **`webhook-receiver`**.
+2. **Settings → Build**: Builder **Dockerfile**, Dockerfile Path `backend/Dockerfile`, Watch Paths `/backend/app/webhook_receiver/**`, `/backend/app/core/**`.
+3. **Settings → Deploy**: Custom Start Command
+   `uvicorn app.webhook_receiver.main:app --host :: --port 8080 --proxy-headers --forwarded-allow-ips=*`,
+   Healthcheck Path `/health`. **Tanpa** pre-deploy command.
+4. **Settings → Networking → Generate Domain** (port **8080**). Kamu akan dapat `xxx.up.railway.app`.
+5. **Variables** → **Raw Editor** → tempel isi `infra/secrets/railway/3-webhook-receiver.env` → **Update Variables**.
+6. Deploy, lalu cek di browser: `https://<domain>.up.railway.app/health` → `{"status":"ok"}`.
 
 ## Langkah 5 — Isi konfigurasi biaya (sekali)
 1. Klik service **Postgres** → tab **Data** → **Query** (atau di laptop: `railway connect Postgres`).

@@ -74,7 +74,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] `app/core/secrets.py`: secret dari env var (Railway) atau file (`/run/secrets`)
 - [x] `deploy/railway/*.toml` + panduan bulk Raw Editor [`DEPLOY_RAILWAY.md`](DEPLOY_RAILWAY.md) + `seed_staging.sql` (teruji, idempotent)
 - [x] File `.env` siap tempel untuk Railway dibuat lokal di `infra/secrets/railway/` (tidak di-commit; template ada di DEPLOY_RAILWAY.md)
-- [ ] **Deploy Railway** (staging) — dikerjakan di dashboard Railway
+- [~] **Deploy Railway** (staging): project + Postgres + Redis + Shared Variables + variable cost-gateway sudah diisi; Config-as-code deprecated → Build/Deploy diisi manual; deploy pertama cost-gateway sedang dicoba
 - [ ] Uji `docker compose` + Caddy di server cloud panel
 - [ ] DNS: CNAME (Railway) atau A record (server) di Jagoan Hosting untuk `agentsales`, `hooks.agentsales`, `media.agentsales`
 - [ ] Monitor eksternal (§9)
