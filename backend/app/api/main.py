@@ -77,6 +77,21 @@ def telegram_budget_limit(body: BudgetLimitBody) -> dict[str, Any]:
     return r.json()
 
 
+AUDIENCE_ROLES = {"admin": ("admin",), "approver": ("admin", "approver")}
+
+
+@app.get("/internal/telegram/recipients", dependencies=[Depends(require_service_token)])
+def telegram_recipients(audience: str = Query(...)) -> dict[str, Any]:
+    """Penerima notifikasi diambil dari data user (§12 no. 5), bukan satu ADMIN_CHAT_ID di env."""
+    roles = AUDIENCE_ROLES.get(audience)
+    if roles is None:
+        raise HTTPException(status_code=422, detail={"error": "UNKNOWN_AUDIENCE"})
+    with psycopg.connect(dsn(), autocommit=True) as conn:
+        rows = conn.execute("SELECT telegram_chat_id FROM users WHERE active AND role = ANY(%s) "
+                            "AND telegram_chat_id IS NOT NULL ORDER BY id", (list(roles),)).fetchall()
+    return {"chat_ids": [r[0] for r in rows]}
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}

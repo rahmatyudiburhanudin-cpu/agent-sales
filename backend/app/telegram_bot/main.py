@@ -2,14 +2,17 @@
 
     python -m app.telegram_bot.main
 
-Secret: telegram_bot_token. Env: API_URL (default http://localhost:8000), API_SERVICE_TOKEN.
+Secret: telegram_bot_token. Env: API_URL (default http://localhost:8000), API_SERVICE_TOKEN,
+BOT_REDIS_URL (baca stream notifications; tanpa ini notifikasi otomatis nonaktif).
 Semua identitas dicek oleh api dari `from_user.id`. Hanya chat pribadi.
 Fase 0: /start, /menu (tombol), /cost, /setlimit (admin, konfirmasi), /help. Approval, /brief, notifikasi stream menyusul (Fase 1–2).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import socket
 
 import httpx
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -49,6 +52,11 @@ class ApiClient:
 
     async def cost(self, telegram_user_id: int) -> dict:
         return await self._get("/internal/telegram/cost", telegram_user_id)
+
+    async def recipients(self, audience: str) -> list[int]:
+        r = await self._client.get("/internal/telegram/recipients", params={"audience": audience})
+        r.raise_for_status()
+        return r.json()["chat_ids"]
 
     async def set_limit(self, telegram_user_id: int, scope: str, limit_idr: int) -> dict:
         r = await self._client.post("/internal/telegram/budget-limit", json={
@@ -135,14 +143,36 @@ def _markup(rows) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup([[InlineKeyboardButton(t, callback_data=d) for t, d in row] for row in rows])
 
 
-def build_app(token: str, api: ApiClient) -> Application:
+def consumer_name() -> str:
+    return os.environ.get("RAILWAY_REPLICA_ID") or socket.gethostname()
+
+
+def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Application:
     from .menu import COMMANDS, HELP_TEXT, handle_callback
+
+    tasks: list[asyncio.Task] = []
 
     async def post_init(app: Application) -> None:
         # tombol "Menu" bawaan Telegram di sebelah kolom ketik
         await app.bot.set_my_commands([BotCommand(c, d) for c, d in COMMANDS])
+        if redis_url:
+            import redis.asyncio as aioredis
 
-    application = Application.builder().token(token).post_init(post_init).build()
+            from .notifications import run_forever
+            r = aioredis.Redis.from_url(redis_url)
+
+            async def send(chat_id: int, text: str) -> None:
+                await app.bot.send_message(chat_id, text)
+            tasks.append(asyncio.create_task(run_forever(r, consumer_name(), api.recipients, send)))
+            log.info("pembaca stream notifications aktif")
+        else:
+            log.warning("BOT_REDIS_URL tidak diset: notifikasi otomatis NONAKTIF")
+
+    async def post_shutdown(app: Application) -> None:
+        for t in tasks:
+            t.cancel()
+
+    application = (Application.builder().token(token).post_init(post_init).post_shutdown(post_shutdown).build())
 
     async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if update.effective_user is None or update.effective_message is None:
@@ -209,7 +239,8 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # URL Telegram memuat token bot
     api = ApiClient(os.environ.get("API_URL", "http://localhost:8000"), get_secret("api_service_token"))
-    build_app(get_secret("telegram_bot_token"), api).run_polling(allowed_updates=Update.ALL_TYPES)
+    build_app(get_secret("telegram_bot_token"), api, os.environ.get("BOT_REDIS_URL")).run_polling(
+        allowed_updates=Update.ALL_TYPES)
 
 
 if __name__ == "__main__":

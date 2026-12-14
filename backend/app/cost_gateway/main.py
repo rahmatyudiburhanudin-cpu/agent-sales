@@ -10,6 +10,7 @@ Endpoint:
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 from typing import Any
 
@@ -19,16 +20,38 @@ import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from app.core.notify import Publisher, RedisPublisher
 from app.core.secrets import get_secret
 
 from . import budget
 from .admin import InvalidBudget, set_budget_limit
+from .alerts import check_budget_alerts
 from .llm import AgentConfig, ModelRefused, OutputTruncated, ProviderBalanceExhausted, call_claude
 from .llm_openai import call_openai_compatible
 from .money import StaleFxError
 from .pricing import PriceNotConfigured
 
 app = FastAPI(title="ara cost-gateway", docs_url=None, redoc_url=None, openapi_url=None)
+log = logging.getLogger("cost_gateway")
+_publisher: Publisher | None = None
+
+
+def get_publisher() -> Publisher | None:
+    """Stream notifications (COSTGW_REDIS_URL). Tanpa Redis: alert dilewati, penanda tidak diset."""
+    global _publisher
+    if _publisher is None and os.environ.get("COSTGW_REDIS_URL"):
+        _publisher = RedisPublisher(os.environ["COSTGW_REDIS_URL"])
+    return _publisher
+
+
+def _alerts(conn: psycopg.Connection, blocked_scope: str | None = None) -> None:
+    pub = get_publisher()
+    if pub is None:
+        return
+    try:
+        check_budget_alerts(conn, pub, blocked_scope=blocked_scope)
+    except Exception as e:  # alert tidak boleh menggagalkan jawaban LLM; dicoba lagi di panggilan berikutnya
+        log.warning("alert budget gagal: %s", type(e).__name__)
 
 
 def dsn() -> str:
@@ -94,12 +117,14 @@ class BudgetLimitRequest(BaseModel):
 
 @app.post("/v1/admin/budget-limit", dependencies=[Depends(require_admin_token)])
 def admin_budget_limit(req: BudgetLimitRequest) -> dict[str, Any]:
-    with psycopg.connect(dsn()) as conn:
+    with psycopg.connect(dsn(), autocommit=True) as conn:
         try:
-            return set_budget_limit(conn, scope=req.scope, limit_idr=req.limit_idr,
-                                    admin_user_id=req.admin_user_id)
+            result = set_budget_limit(conn, scope=req.scope, limit_idr=req.limit_idr,
+                                      admin_user_id=req.admin_user_id)
         except InvalidBudget as e:
             raise HTTPException(422, {"error": "INVALID_BUDGET", "detail": str(e)})
+        _alerts(conn)  # limit diturunkan di bawah pemakaian → alert langsung
+        return result
 
 
 @app.post("/v1/llm/complete", dependencies=[Depends(require_token)])
@@ -118,6 +143,7 @@ def complete(req: CompleteRequest) -> dict[str, Any]:
         except budget.ProviderNotAllowed as e:
             raise HTTPException(403, {"error": "PROVIDER_NOT_ALLOWED", "detail": str(e)})
         except budget.BudgetExceeded as e:
+            _alerts(conn, blocked_scope=e.scope)
             raise HTTPException(409, {"error": "BUDGET_EXCEEDED", "detail": str(e)})
         except (budget.BudgetNotConfigured, PriceNotConfigured, StaleFxError) as e:
             raise HTTPException(503, {"error": "COST_CONFIG", "detail": str(e)})
@@ -127,5 +153,6 @@ def complete(req: CompleteRequest) -> dict[str, Any]:
             raise HTTPException(422, {"error": "OUTPUT_TRUNCATED", "detail": str(e)})
         except ModelRefused as e:
             raise HTTPException(422, {"error": "MODEL_REFUSED", "detail": str(e)})
+        _alerts(conn)
     return {"text": out.text, "stop_reason": out.stop_reason, "usage": out.usage,
             "cost_usd": str(out.cost_usd), "usage_event_id": out.usage_event_id}

@@ -1,0 +1,91 @@
+"""Pembaca stream `notifications` (consumer group) → kirim ke Telegram (ARCHITECTURE.md §6.7).
+
+At-least-once: XACK hanya setelah semua penerima terkirim. Bila api/Telegram gagal, pesan tetap
+pending dan dicoba lagi (pending dibaca dulu sebelum pesan baru). Dedupe ada di sumber, bukan di sini.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from app.core.notify import STREAM
+
+from .formatting import SCOPE_LABEL, rupiah
+
+log = logging.getLogger("telegram_bot.notifications")
+GROUP = "telegram-bot"
+Send = Callable[[int, str], Awaitable[Any]]
+
+
+def format_notification(ev: dict[str, Any]) -> str | None:
+    if ev.get("kind") == "budget_alert":
+        scope = SCOPE_LABEL.get(ev["scope"], ev["scope"])
+        used, limit = ev["used_idr"], ev["limit_idr"]
+        pct = used / limit * 100 if limit else 100
+        if ev["threshold"] >= 100:
+            head = f"⛔ Budget {scope} HABIS ({ev['period']})"
+            body = ("Panggilan AI di scope ini sekarang DITOLAK otomatis (tidak ada biaya yang lolos)."
+                    if ev["scope"] != "lead_cap" else
+                    "Balasan lead otomatis berhenti; lead dialihkan ke sales manusia.")
+        else:
+            head = f"⚠️ Budget {scope} sudah {pct:.0f}% ({ev['period']})"
+            body = ("Tugas prioritas rendah (P2) mulai ditahan. Konten (P1) masih jalan sampai 100%."
+                    if ev["scope"] != "lead_cap" else "Jatah balasan lead hampir habis.")
+        return (f"{head}\nTerpakai {rupiah(used)} dari {rupiah(limit)}.\n{body}\n\n"
+                f"Naikkan limit: /setlimit {ev['scope'].replace('_cap', '')} <nominal> · cek: /cost")
+    return None
+
+
+async def ensure_group(r) -> None:
+    try:
+        await r.xgroup_create(STREAM, GROUP, id="0", mkstream=True)
+    except Exception as e:  # BUSYGROUP = sudah ada
+        if "BUSYGROUP" not in str(e):
+            raise
+
+
+async def process_batch(r, consumer: str, recipients: Callable[[str], Awaitable[list[int]]], send: Send,
+                        *, pending: bool, block_ms: int = 5000) -> int:
+    """Proses satu batch. Kembalikan jumlah pesan yang di-ACK."""
+    resp = await r.xreadgroup(GROUP, consumer, {STREAM: "0" if pending else ">"}, count=20,
+                              block=None if pending else block_ms)
+    acked = 0
+    for _stream, messages in resp or []:
+        for msg_id, fields in messages:
+            raw = fields.get(b"data") or fields.get("data")
+            try:
+                ev = json.loads(raw)
+            except (TypeError, ValueError):
+                log.warning("notifikasi rusak %s di-ACK tanpa dikirim", msg_id)
+                await r.xack(STREAM, GROUP, msg_id)
+                acked += 1
+                continue
+            text = format_notification(ev)
+            if text is not None:
+                try:
+                    for chat_id in await recipients(ev.get("audience", "admin")):
+                        await send(chat_id, text)
+                except Exception as e:  # biarkan pending → dicoba lagi
+                    log.warning("kirim notifikasi %s gagal: %s", msg_id, type(e).__name__)
+                    return acked
+            else:
+                log.warning("jenis notifikasi tidak dikenal: %s", ev.get("kind"))
+            await r.xack(STREAM, GROUP, msg_id)
+            acked += 1
+    return acked
+
+
+async def run_forever(r, consumer: str, recipients, send: Send) -> None:
+    await ensure_group(r)
+    while True:
+        try:
+            await process_batch(r, consumer, recipients, send, pending=True)   # sisa yang gagal dulu
+            await process_batch(r, consumer, recipients, send, pending=False)  # lalu pesan baru (block 5 dtk)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.warning("loop notifikasi: %s", type(e).__name__)
+            await asyncio.sleep(5)

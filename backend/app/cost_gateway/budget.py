@@ -31,6 +31,10 @@ class BudgetError(RuntimeError):
 class BudgetExceeded(BudgetError):
     """Budget tidak cukup. Pipeline masuk BLOCKED_BUDGET; untuk P0 lead dialihkan ke manusia."""
 
+    def __init__(self, message: str, scope: str | None = None):
+        super().__init__(message)
+        self.scope = scope
+
 
 class BudgetNotConfigured(BudgetError):
     pass
@@ -91,9 +95,9 @@ def reserve(conn: psycopg.Connection, *, service: str, model: str, priority: str
             projected = spent + reserved + est_idr
             if priority == "P0":
                 if scope == "lead_cap" and projected > limit_idr:
-                    raise BudgetExceeded(f"lead_cap {period} habis")
+                    raise BudgetExceeded(f"lead_cap {period} habis", scope="lead_cap")
             elif projected * 100 > limit_idr * THRESHOLD_PCT[priority]:
-                raise BudgetExceeded(f"budget {scope} {period} tidak cukup untuk {priority}")
+                raise BudgetExceeded(f"budget {scope} {period} tidak cukup untuk {priority}", scope=scope)
 
         for _id, *_ in rows:  # urutan lock_rank
             conn.execute("UPDATE budgets SET reserved_idr = reserved_idr + %s WHERE id = %s", (est_idr, _id))
