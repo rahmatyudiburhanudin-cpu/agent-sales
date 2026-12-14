@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **135 lolos** (10 `ara_common` + 125 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **140 lolos** (10 `ara_common` + 130 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -56,9 +56,9 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] Tes: reserve/settle, prioritas, **2 reservasi paralel → tepat 1 lolos**, pergantian bulan, HTTP, bootstrap
 - [x] Uji live via kenari (`qwen4-35b-a3b-uncensored`, data dummy): reserve → panggil → settle → ledger berhasil
 - [ ] Cron di dalam cost-gateway: sweeper reservasi kedaluwarsa, ambil kurs JISDOR harian, cek saldo provider, rekonsiliasi internal malam, ringkasan biaya mingguan (§6.2)
-- [ ] Endpoint admin internal: ubah limit budget, `price_rates`, `fx_markup`, adjustment rekonsiliasi (§6.2)
+- [~] Endpoint admin internal (§6.2): ubah limit budget ✅ (`/v1/admin/budget-limit`); `price_rates`, `fx_markup`, adjustment rekonsiliasi belum
 - [ ] Alert estimasi meleset > 3x (§6.3)
-- [ ] Kirim notifikasi ke stream `notifications` (§6.7)
+- [x] Kirim notifikasi ke stream `notifications` (§6.7) — alert budget (lihat Sisa Fase 0)
 - [ ] Connection pool (saat ini satu koneksi per request)
 
 ### webhook-receiver (§4.5)
@@ -97,8 +97,8 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] Menu bot: tombol **Menu** bawaan Telegram (`set_my_commands`: /menu, /cost, /setlimit, /help) + menu bertombol (`app/telegram_bot/menu.py`): 💰 Biaya AI, ⚙️ Ubah limit (admin saja; scope → nominal preset → konfirmasi), ❓ Bantuan (penjelasan tiap fitur). Tombol palsu dari non-admin tetap ditolak api. Tes +3
 - [x] Notifikasi budget 80%/100% ke Telegram (§6.7): `app/cost_gateway/alerts.py` dicek setelah setiap panggilan LLM, saat panggilan ditolak (`blocked=True`, alert 100% walau proyeksi), dan setelah `/setlimit`. Dedupe di sumber (`alert_80/100_sent_at`, sekali per periode per scope; naik limit → di-reset). Kunci FOR UPDATE ORDER BY lock_rank lalu UPDATE per id. XADD di dalam transaksi (Redis gagal → penanda tidak tersimpan, dicoba lagi). `app/core/notify.py` (stream `notifications`, MAXLEN 10k, tanpa data pribadi). Bot: `app/telegram_bot/notifications.py` consumer group `telegram-bot`, XACK setelah semua penerima terkirim, pending dicoba ulang. Penerima dari tabel `users` lewat api `/internal/telegram/recipients?audience=admin|approver`. Env: `COSTGW_REDIS_URL`, `BOT_REDIS_URL`. Tes `test_notifications.py` (10)
 - [ ] Notifikasi operasional (kurs basi, saldo provider, token IG, gateway tidak sehat) — memakai jalur yang sama
-- [ ] Bot membaca stream `notifications` (alert budget 80%/100%, kurs basi, token IG) (§6.3)
-- [ ] Tes perilaku debounce ZSET (§4.2)
+- [x] Bot membaca stream `notifications` (consumer group, at-least-once) (§6.3)
+- [x] Tes perilaku debounce ZSET (§4.2): `app/engine/debounce.py` (`touch` = ZADD menimpa skor → timer di-reset; `pop_due` = Lua ZRANGEBYSCORE+ZREM atomik). `test_debounce.py`: rentetan pesan → 1 run, reset timer, batas per tick, pesan setelah pop → window baru; **konkurensi 8 scheduler × 500 lead terhadap Redis sungguhan → tiap lead tepat sekali** (jalankan dengan `ARA_TEST_REDIS_URL`)
 - [x] Halaman `/privacy` dan `/data-deletion` (§5.2) di api (`app/api/legal.py`): data yang disimpan, tujuan, pemroses + transfer luar negeri (Anthropic AS; DeepSeek tanpa data customer), retensi (usulan §5.2, **final menunggu manajemen**), cara hapus (DM "hapus data saya"/email), ringkasan English. Env `PRIVACY_CONTACT_EMAIL` (**wajib diisi sebelum didaftarkan ke Meta**), `LEGAL_ENTITY_NAME`, `HOSTING_LOCATION`. Callback Meta `POST /webhooks/meta/data-deletion` di **webhook-receiver** (butuh app secret): verifikasi `signed_request`, XADD `meta_events` kind=data_deletion, balas `{url, confirmation_code}`. Penyaring path publik di api: dari internet hanya `/privacy`, `/data-deletion`, `/health` (pengganti Caddy di Railway). Tes `test_legal_pages.py` (10)
 - [ ] Worker memproses event `data_deletion` (cabut token IG + `lead forget`) — saat worker dibuat
 - [ ] Serializer JSON untuk arq (§8.3) — saat worker dibuat

@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "httpx", "fakeredis>=2.20"]
+test = ["pytest>=8", "httpx", "fakeredis[lua]>=2.20"]
 
 [build-system]
 requires = ["setuptools>=68"]
