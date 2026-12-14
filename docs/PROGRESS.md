@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **166 lolos** (10 `ara_common` + 156 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **169 lolos** (10 `ara_common` + 159 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -120,6 +120,8 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
 ## Fase 2 — Konten feed/carousel (§4.1, §4.4)
 - [x] Mesin pipeline konten (§4.1) `app/engine/content_pipeline.py` (worker_role): BRIEF → ANALYZING → WRITING → TEXT_QA (maks 2x tulis ulang, catatan QA dibawa) → AWAITING_APPROVAL (approval PENDING, payload `publish_post` + `payload_hash` HMAC, notifikasi `approval_request`) / FAILED (notifikasi). `BLOCKED_BUDGET` di langkah berbayar, `resume_run` melanjutkan dari langkah yang sama. Pengaman lokal: klaim terlarang brand, panjang caption. `llm_client.py` (cost-gateway; 409 → BudgetBlocked), `prompts.py` (content-v1), `knowledge.py` (pack dari `knowledge/*.md`, **isi masih DUMMY** karena repo publik). Agent `analis`, `qa` ditambah ke seed. Tes `test_content_pipeline.py` (9)
+- [x] Output terpotong (§6.3): pipeline mengulang SEKALI dengan `max_tokens_multiplier=2` (cost-gateway membatasi 1–2). Tes +3
+- [x] **Uji live di Railway (2026-12-14)** lewat kenari `deepseek-v4-1-flash` dengan brief dummy: Analis → Penulis → QA lolos → approval #1 PENDING. Penulis `max_tokens` dinaikkan ke 1200
 - [ ] `/brief` + foto lewat Telegram → api → worker menjalankan pipeline
 - [ ] ig-gateway publish (write-ahead container, kuota, refresh token, cek `knowledge_version`), route media presigned
 - [ ] `STALE` untuk pending & scheduled
@@ -160,6 +162,7 @@ Simpan sebagai file di `infra/secrets/` (satu nilai per file, tanpa newline). Li
 | `kenari_api_key` | tes live kenari (`ARA_LIVE_KENARI=1`, model via `ARA_KENARI_MODEL`) |
 
 ### Catatan teknis penting
+- **Git Bash + `railway ssh`:** path `/srv/...` diubah jadi path Windows. Pakai `MSYS_NO_PATHCONV=1`.
 - **redis-py 8 (asyncio):** batas baca default ±5 detik → `XREADGROUP block=5000` selalu `TimeoutError`. Klien pembaca stream wajib `socket_timeout` > durasi block (bot: 30 dtk).
 - **Windows + pytest:** `pg_ctl start` wajib memakai stdin/stdout/stderr `DEVNULL` (sudah di `conftest.py`). Dengan `capture_output`, pytest macet karena postmaster mewarisi pipe.
 - **anthropic SDK 2.x** memakai `httpx2` (bukan `httpx`) — import `httpx2 as httpx` di tes.
