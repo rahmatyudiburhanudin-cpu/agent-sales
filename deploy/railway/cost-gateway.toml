@@ -10,7 +10,8 @@ watchPatterns = ["backend/**", "packages/**"]
 [deploy]
 # migrasi + user login DB dijalankan sebelum versi baru menerima traffic
 preDeployCommand = ["python -m app.db.bootstrap"]
-startCommand = "uvicorn app.cost_gateway.main:app --host :: --port ${PORT:-8100}"
+# port tetap 8100 = variable PORT; host "::" wajib untuk private networking Railway (IPv6)
+startCommand = "uvicorn app.cost_gateway.main:app --host :: --port 8100"
 healthcheckPath = "/health"
 healthcheckTimeout = 60
 restartPolicyType = "ON_FAILURE"

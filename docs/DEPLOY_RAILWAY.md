@@ -1,69 +1,147 @@
-# Deploy sementara ke Railway (staging, sebelum pindah ke server cloud panel)
+# Deploy sementara ke Railway (staging) — cara bulk
 
-> Status: **staging untuk testing dengan data dummy.** Sebelum pilot dengan customer sungguhan,
-> pindah ke server cloud panel (ARCHITECTURE.md bagian 9), atau putuskan Railway sebagai produksi secara sadar.
+> Status: **staging untuk testing dengan data dummy**, sebelum pindah ke server cloud panel (ARCHITECTURE.md §9).
+> Waktu setup: ± 20 menit. Semua variable dimasukkan **sekaligus** lewat **Raw Editor**, bukan satu per satu.
 
-## Bedanya Railway dengan rencana server sendiri
+## File yang kamu pakai
 
-| Hal | Server cloud panel (rencana) | Railway (sementara) |
+| File | Isi | Di-commit? |
 |---|---|---|
-| Route publik | Caddy di 127.0.0.1 di balik nginx CloudPanel | **Public domain per service**. Hanya `webhook-receiver` (dan nanti `web`/`api`) yang diberi domain. `cost-gateway` dan `ig-gateway` **tanpa** public domain (private networking `*.railway.internal`) |
-| Secret | File secret Docker per container | **Variable per service** (isolasi tetap: service lain tidak melihat nilainya). Kode membaca env var dulu, lalu file (`app/core/secrets.py`) |
-| Postgres | Container postgres:16 | Plugin PostgreSQL Railway. Migrasi + user login per container dijalankan oleh `preDeployCommand` cost-gateway (`python -m app.db.bootstrap`) |
-| Redis | ACL per container dari file | Plugin Redis Railway (user `default`). ACL per container ditambahkan lewat bootstrap Redis di langkah berikutnya; sampai saat itu Redis hanya bisa diakses lewat private network |
-| TLS / domain | CloudPanel | Otomatis oleh Railway. Custom domain lewat **CNAME** di Jagoan Hosting |
+| `infra/secrets/railway/1-shared.env` | password DB per role, token service, kunci HMAC (acak) | **Tidak** (lokal saja) |
+| `infra/secrets/railway/2-cost-gateway.env` | variable service cost-gateway (termasuk API key) | **Tidak** |
+| `infra/secrets/railway/3-webhook-receiver.env` | variable service webhook-receiver | **Tidak** |
+| `deploy/railway/seed_staging.sql` | kurs, tarif, budget, agent awal | Ya (tanpa secret) |
 
-## Langkah setup
+Di device lain, buat ulang ketiga file `.env` dengan format template di bagian paling bawah dokumen ini.
 
-1. **Project baru** di Railway → region **Southeast Asia (Singapore)**.
-2. **Tambah plugin**: PostgreSQL dan Redis.
-3. **Service `cost-gateway`**: New → GitHub Repo → `MattYudha/AGENT-SALES`.
-   - Settings → Config-as-code → `deploy/railway/cost-gateway.toml`
-   - **Jangan** klik "Generate Domain".
-   - Variables:
+---
 
-     | Variable | Nilai |
-     |---|---|
-     | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` (admin, hanya dipakai bootstrap) |
-     | `DB_PASSWORD_APP_COSTGW` | password acak (`python -c "import secrets;print(secrets.token_urlsafe(24))"`) |
-     | `DB_PASSWORD_APP_API`, `DB_PASSWORD_APP_WORKER`, `DB_PASSWORD_APP_IGGW`, `DB_PASSWORD_APP_RETENTION` | password acak masing-masing (disalin juga ke service pemiliknya nanti) |
-     | `COSTGW_DATABASE_URL` | `postgresql://app_costgw:<DB_PASSWORD_APP_COSTGW>@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}` |
-     | `COSTGW_SERVICE_TOKEN` | token acak (dipakai worker/api untuk memanggil gateway) |
-     | `ANTHROPIC_API_KEY` | key Claude (perlu saldo kredit) |
-     | `DEEPSEEK_API_KEY` | key kenari (sementara) |
-     | `DEEPSEEK_BASE_URL` | `https://kenari.id/v1` |
+## Langkah 1 — Buat project + database
+1. Buka [railway.com](https://railway.com) → **New Project** → **Empty Project**.
+2. Project **Settings** → region **Southeast Asia (Singapore)**.
+3. Di canvas project: **+ Create** → **Database** → **Add PostgreSQL**.
+4. **+ Create** → **Database** → **Add Redis**.
+5. Pastikan nama service-nya tetap **`Postgres`** dan **`Redis`** (dipakai oleh referensi `${{Postgres.…}}` dan `${{Redis.…}}`).
 
-4. **Service `webhook-receiver`**: repo yang sama, config `deploy/railway/webhook-receiver.toml`.
-   - **Generate Domain** → lalu Custom Domain `hooks.agentsales.aratechnology.id` (Railway memberi target CNAME).
-   - Variables: `META_APP_SECRET`, `META_VERIFY_TOKEN` (string acak), `WEBHOOK_REDIS_URL` = `${{Redis.REDIS_URL}}`.
-5. **DNS di Jagoan Hosting**: tambah record **CNAME** sesuai instruksi Railway untuk setiap custom domain.
-6. **Konfigurasi awal biaya** (sekali, lewat Railway → Postgres → Query, sebagai admin):
+## Langkah 2 — Shared Variables (bulk)
+1. Project **Settings** → **Shared Variables** → klik **Raw Editor**.
+2. Buka `infra/secrets/railway/1-shared.env`, **salin seluruh isinya**, tempel, klik **Update Variables**.
 
-   ```sql
-   -- kurs (ganti dengan JISDOR terbaru)
-   INSERT INTO fx_rates (date, usd_idr) VALUES (current_date, 18420);
-   -- tarif SEMENTARA deepseek-v4-1-flash via kenari (per 1 juta token) — ganti dengan tarif kenari sebenarnya
-   INSERT INTO price_rates (service, model, unit, unit_basis, price_usd, effective_from) VALUES
-     ('deepseek','deepseek-v4-1-flash','input_token','per_1m',0.15, now()),
-     ('deepseek','deepseek-v4-1-flash','cache_read','per_1m',0.003, now()),
-     ('deepseek','deepseek-v4-1-flash','output_token','per_1m',0.60, now());
-   -- budget bulan berjalan (contoh: total Rp 500 rb, deepseek Rp 300 rb, lead_cap Rp 100 rb)
-   INSERT INTO budgets (scope, lock_rank, period, limit_idr) VALUES
-     ('total',1,to_char(now() AT TIME ZONE 'Asia/Jakarta','YYYY-MM'),500000),
-     ('deepseek',2,to_char(now() AT TIME ZONE 'Asia/Jakarta','YYYY-MM'),300000),
-     ('lead_cap',3,to_char(now() AT TIME ZONE 'Asia/Jakarta','YYYY-MM'),100000);
-   -- agent untuk testing konten (P1). Balasan lead (P0) WAJIB claude — dijaga constraint DB.
-   INSERT INTO agents (role, provider, model, prompt_version, max_tokens, priority)
-     VALUES ('penulis','deepseek','deepseek-v4-1-flash','v1',800,'P1');
+## Langkah 3 — Service `cost-gateway`
+1. **+ Create** → **GitHub Repo** → pilih `MattYudha/AGENT-SALES` (izinkan akses Railway ke repo bila diminta).
+2. Klik service baru → **Settings**:
+   - **Service Name**: `cost-gateway`
+   - **Config-as-code / Railway Config File**: `deploy/railway/cost-gateway.toml`
+   - **Networking**: **JANGAN** klik *Generate Domain* (service ini internal saja).
+3. Tab **Variables** → **Raw Editor** → tempel seluruh isi `infra/secrets/railway/2-cost-gateway.env` → **Update Variables**.
+4. **Deploy**. Di log **Pre-deploy** harus muncul:
    ```
+   migrasi diterapkan: 0001_schema
+   migrasi diterapkan: 0002_roles
+   migrasi diterapkan: 0003_guards
+   create app_api ∈ api_role
+   create app_worker ∈ worker_role
+   create app_costgw ∈ costgw_role
+   ...
+   ```
+   Lalu healthcheck `/health` hijau.
 
-## Cek setelah deploy
-- Log pre-deploy cost-gateway menampilkan `migrasi diterapkan: 0001_schema ... 0003_guards` dan `create app_costgw ∈ costgw_role`.
-- `https://hooks.agentsales.aratechnology.id/health` → `{"status":"ok"}`.
-- `GET /webhooks/meta?hub.mode=subscribe&hub.verify_token=<token>&hub.challenge=123` → `123`.
-- cost-gateway tidak punya URL publik (by design). Uji dari service lain lewat `http://cost-gateway.railway.internal:<PORT>`.
+## Langkah 4 — Service `webhook-receiver`
+1. **+ Create** → **GitHub Repo** → repo yang sama.
+2. **Settings**:
+   - **Service Name**: `webhook-receiver`
+   - **Railway Config File**: `deploy/railway/webhook-receiver.toml`
+   - **Networking** → **Generate Domain** (port **8080**). Kamu akan dapat `xxx.up.railway.app`.
+3. **Variables** → **Raw Editor** → tempel isi `infra/secrets/railway/3-webhook-receiver.env` → **Update Variables**.
+4. Deploy, lalu cek di browser: `https://<domain>.up.railway.app/health` → `{"status":"ok"}`.
+
+## Langkah 5 — Isi konfigurasi biaya (sekali)
+1. Klik service **Postgres** → tab **Data** → **Query** (atau di laptop: `railway connect Postgres`).
+2. Salin seluruh isi `deploy/railway/seed_staging.sql`, jalankan.
+3. Hasil akhir menampilkan 4 baris budget (`total`, `claude`, `deepseek`, `lead_cap`) dan 2 agent (`penulis`, `lead_classifier`).
+
+## Langkah 6 — Custom domain (opsional, bisa nanti)
+1. Service `webhook-receiver` → **Settings** → **Networking** → **Custom Domain** → `hooks.agentsales.aratechnology.id`.
+2. Railway menampilkan target **CNAME**. Tambahkan record itu di **Jagoan Hosting** (Zone Editor `aratechnology.id`):
+   - Nama: `hooks.agentsales` · Tipe: `CNAME` · Nilai: (target dari Railway)
+3. Tunggu sampai Railway menandai domain **Active** (sertifikat TLS otomatis).
+
+## Langkah 7 — Uji cost-gateway dari dalam Railway
+cost-gateway tidak punya URL publik (disengaja). Untuk menguji dari laptop:
+```bash
+npm i -g @railway/cli
+railway login
+railway link                 # pilih project ini
+railway ssh --service cost-gateway
+# di dalam container:
+python - <<'PY'
+import os, json, urllib.request
+req = urllib.request.Request("http://localhost:8100/v1/llm/complete", method="POST",
+    data=json.dumps({"agent_role": "penulis", "system": "Jawab singkat.",
+                     "messages": [{"role": "user", "content": "Tulis 1 kalimat caption untuk ARA Technology"}]}).encode(),
+    headers={"Authorization": "Bearer " + os.environ["COSTGW_SERVICE_TOKEN"], "Content-Type": "application/json"})
+print(urllib.request.urlopen(req, timeout=120).read().decode())
+PY
+```
+- `200` + teks caption → alur reserve → kenari → settle → ledger berjalan.
+- `503 PROVIDER_BALANCE` → kuota kenari/saldo Claude habis (lihat PROGRESS.md "Status provider").
+- `503 COST_CONFIG` → Langkah 5 belum dijalankan.
+
+---
+
+## Kalau ada masalah
+
+| Gejala | Penyebab & solusi |
+|---|---|
+| Pre-deploy gagal `permission denied to create extension "pgcrypto"` | User Postgres Railway bukan superuser di template tertentu. Jalankan `CREATE EXTENSION IF NOT EXISTS pgcrypto;` sekali lewat tab Data, lalu redeploy |
+| Healthcheck cost-gateway gagal, log `password authentication failed for user "app_costgw"` | Shared variable `DB_PASSWORD_APP_COSTGW` berubah setelah role dibuat. Redeploy (pre-deploy akan `ALTER ROLE` dengan password terbaru) |
+| Variable tampil literal `${{shared.…}}` | Shared Variables (Langkah 2) belum diisi, atau nama berbeda |
+| `${{Postgres.…}}` kosong | Nama service database bukan `Postgres`. Ganti nama service, atau ubah referensinya |
+| webhook-receiver 502 | Port domain tidak 8080. Settings → Networking → ubah target port ke 8080 |
 
 ## Batasan yang disadari
-- **kenari.id** adalah reseller pihak ketiga. Hanya untuk **data dummy**. Jangan kirim isi DM customer ke sana.
-- Railway menagih per pemakaian (Hobby plan + usage). Matikan service yang tidak dipakai.
-- Data di Railway Singapore berada di luar Indonesia: cantumkan di kebijakan privasi bila dipakai untuk data customer.
+- **kenari.id** adalah reseller pihak ketiga: **hanya data dummy**. Balasan lead (P0) tetap wajib Claude.
+- Shared Variables bisa direferensikan semua service di project; isolasi tetap terjaga karena tiap service hanya mereferensikan yang ia butuhkan. Di server sendiri isolasinya lebih ketat (file secret per container).
+- Railway Singapore = data di luar Indonesia: cantumkan di kebijakan privasi bila dipakai untuk data customer.
+- Redis Railway memakai user `default` (belum ACL per container). Aman selama Redis hanya diakses lewat private network. ACL ditambahkan saat worker dibuat.
+- Biaya Railway: Hobby plan + pemakaian. Matikan service yang tidak dipakai.
+
+---
+
+## Template (untuk membuat ulang file `.env` di device lain)
+Ganti `<acak>` dengan `python -c "import secrets;print(secrets.token_urlsafe(32))"` (HMAC: `secrets.token_hex(32)`).
+
+**1-shared.env**
+```env
+DB_PASSWORD_APP_API=<acak>
+DB_PASSWORD_APP_WORKER=<acak>
+DB_PASSWORD_APP_COSTGW=<acak>
+DB_PASSWORD_APP_IGGW=<acak>
+DB_PASSWORD_APP_RETENTION=<acak>
+COSTGW_SERVICE_TOKEN=<acak>
+PAYLOAD_HMAC_KEY=<hex 64 karakter>
+```
+
+**2-cost-gateway.env**
+```env
+PORT=8100
+DATABASE_URL=${{Postgres.DATABASE_URL}}
+DB_PASSWORD_APP_API=${{shared.DB_PASSWORD_APP_API}}
+DB_PASSWORD_APP_WORKER=${{shared.DB_PASSWORD_APP_WORKER}}
+DB_PASSWORD_APP_COSTGW=${{shared.DB_PASSWORD_APP_COSTGW}}
+DB_PASSWORD_APP_IGGW=${{shared.DB_PASSWORD_APP_IGGW}}
+DB_PASSWORD_APP_RETENTION=${{shared.DB_PASSWORD_APP_RETENTION}}
+COSTGW_DATABASE_URL=postgresql://app_costgw:${{shared.DB_PASSWORD_APP_COSTGW}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}
+COSTGW_SERVICE_TOKEN=${{shared.COSTGW_SERVICE_TOKEN}}
+ANTHROPIC_API_KEY=<key Claude>
+DEEPSEEK_API_KEY=<key kenari>
+DEEPSEEK_BASE_URL=https://kenari.id/v1
+```
+
+**3-webhook-receiver.env**
+```env
+PORT=8080
+WEBHOOK_REDIS_URL=${{Redis.REDIS_URL}}
+META_VERIFY_TOKEN=<acak>
+META_APP_SECRET=<App Secret Meta; sementara boleh acak>
+```
