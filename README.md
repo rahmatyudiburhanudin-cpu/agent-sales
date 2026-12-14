@@ -25,11 +25,11 @@ Tiga prinsip yang dijaga di kode **dan** di database:
 | Keamanan DB: role per container, trigger approval, ledger append-only, retensi | ✅ |
 | cost-gateway: budget berprioritas, Claude & DeepSeek/kenari, alert 80%/100%, cron kurs/sweeper/ringkasan mingguan | ✅ live di Railway |
 | Bot Telegram: menu, `/cost`, `/setlimit`, `/brief`, approval konten, notifikasi | ✅ live di Railway |
-| Pipeline konten: Analis → Penulis → QA → approval (Setujui / Revisi / Tolak) | ✅ live di Railway |
+| Pipeline konten: Analis → Penulis → QA → approval (Setujui / Revisi / Edit & Setujui / Tolak) | ✅ live di Railway |
 | webhook-receiver (signature Meta) + halaman privacy / penghapusan data / OAuth | ✅ live di Railway |
 | ig-gateway: token terenkripsi, OAuth, refresh + alert token | ✅ kode siap, menunggu Meta App |
 | Posting ke Instagram, pipeline lead (DM/komentar) | ⏳ menunggu Meta App |
-| Edit & Setujui, foto lampiran brief, dashboard web | ⏳ berikutnya |
+| Foto lampiran brief, dashboard web | ⏳ berikutnya |
 
 Detail lengkap ada di [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
@@ -50,7 +50,7 @@ Hanya akun Telegram yang didaftarkan admin yang dilayani bot. Ketik `/menu`, ata
 **Alur konten:**
 ```
 /brief  →  Analis (sudut konten)  →  Penulis (caption + hashtag)  →  QA (fakta, klaim terlarang, CTA; maks 2x perbaikan)
-        →  draf dikirim ke Telegram:  ✅ Setujui  ·  ✏️ Revisi (ketik catatan → AI tulis ulang)  ·  ❌ Tolak
+        →  draf dikirim ke Telegram:  ✅ Setujui  ·  ✏️ Revisi (catatan → AI tulis ulang)  ·  📝 Edit & Setujui  ·  ❌ Tolak
         →  disetujui = masuk antrean posting (posting ke IG aktif setelah Meta App siap)
 ```
 

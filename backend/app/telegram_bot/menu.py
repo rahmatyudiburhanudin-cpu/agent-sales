@@ -40,6 +40,7 @@ Tim AI bekerja berurutan: Analis (menentukan sudut konten) → Penulis (caption 
 klaim terlarang, CTA; maks. 2x perbaikan). Draf lalu dikirim ke sini dengan tombol:
 • ✅ Setujui — konten masuk antrean posting (posting ke Instagram aktif setelah integrasi Meta)
 • ✏️ Revisi — ketik catatan, AI menulis ulang lalu draf baru dikirim lagi
+• 📝 Edit & Setujui — ketik caption versimu sendiri, cek pratinjau, lalu langsung disetujui
 • ❌ Tolak — konten dibatalkan
 Setujui/Tolak selalu minta konfirmasi. Tidak ada yang diposting tanpa persetujuan manusia.
 
@@ -60,7 +61,7 @@ Hanya akun Telegram yang didaftarkan admin yang bisa memakai bot. Akun lain dito
 Budget 80%/100%, konten gagal/terhenti, kurs basi, token Instagram, ringkasan biaya mingguan (Senin).
 
 🔜 Segera hadir
-• Edit & Setujui (ubah teks sendiri) dan foto lampiran untuk brief
+• Foto lampiran untuk brief
 • Posting ke Instagram & balasan DM/komentar (setelah integrasi Meta)"""
 
 
@@ -114,7 +115,7 @@ async def handle_callback(api: "ApiClient", telegram_user_id: int, data: str) ->
             return ("📝 Buat konten\nKetik /brief lalu isi brief-nya, contoh:\n"
                     "/brief Promosi jasa website untuk UMKM, tekankan konsultasi gratis dan garansi 3 bulan\n\n"
                     "AI (Analis → Penulis → QA) menyusun caption, lalu draf dikirim ke sini dengan tombol "
-                    "Setujui / Revisi / Tolak."), BACK
+                    "Setujui / Revisi / Edit & Setujui / Tolak."), BACK
         if kind == "menu" and parts[1:] == ["help"]:
             return HELP_TEXT, BACK
         u = await api.me(telegram_user_id)  # semua layar lain butuh user terdaftar

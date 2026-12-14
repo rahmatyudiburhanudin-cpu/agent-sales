@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **173 lolos** (10 `ara_common` + 163 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **175 lolos** (10 `ara_common` + 165 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -124,7 +124,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] **Uji live di Railway (2026-12-14)** lewat kenari `deepseek-v4-1-flash` dengan brief dummy: Analis → Penulis → QA lolos → approval #1 PENDING. Penulis `max_tokens` dinaikkan ke 1200
 - [x] `/brief <teks>` di Telegram → api `/internal/telegram/brief` (approver/admin) → tabel briefs → **worker** (`app/engine/worker.py`, polling DB tiap 5 dtk + `pg_try_advisory_lock`; *§8.3 menyebut arq — polling dipilih untuk MVP, tanpa infrastruktur antrean*) menjalankan pipeline; BLOCKED_BUDGET dicoba ulang tiap 10 menit
 - [x] Approval konten di Telegram (§5, §7) `app/telegram_bot/approval.py`: draf dikirim ke approver (isi diambil dari api = payload yang di-hash), tombol ✅ Setujui / ✏️ Revisi / ❌ Tolak; Setujui & Tolak minta konfirmasi; Revisi → catatan diketik → REVISION → worker menulis ulang dengan catatan approver → approval baru. api `/internal/telegram/approval/decide`: approver aktif + prefix hash cocok (tombol lama/palsu ditolak) + **HMAC isi diverifikasi ulang** (DB diubah → PAYLOAD_TAMPERED) + `audit_log`. Worker: APPROVED → content SCHEDULED, REJECTED → REJECTED. Tes `test_content_flow.py` (5, end-to-end bot→api→worker dengan trigger DB)
-- [ ] Edit & Approve (teks diedit manusia → approval baru `edited_by_human`, `supersedes_approval_id`)
+- [x] Edit & Approve: tombol 📝 → ketik teks → pratinjau → ✅ Kirim teks ini. api `/internal/telegram/approval/edit-approve` dalam satu transaksi: approval lama → SUPERSEDED, approval BARU APPROVED (`edited_by_human`, `supersedes_approval_id`, hash baru dari teks persis), cek klaim terlarang brand, audit old/new hash. Worker: caption = teks yang disetujui. Tes +1
 - [ ] Foto lampiran brief → storage (key = hash isi)
 - [ ] ig-gateway publish (write-ahead container, kuota, refresh token, cek `knowledge_version`), route media presigned
 - [ ] `STALE` untuk pending & scheduled

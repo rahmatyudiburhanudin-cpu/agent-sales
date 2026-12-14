@@ -21,7 +21,7 @@ import httpx
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
-from ara_common import verify_payload_hash
+from ara_common import payload_hash, verify_payload_hash
 from pydantic import BaseModel, Field
 
 from app.core.secrets import get_secret
@@ -210,6 +210,56 @@ def telegram_decide(body: DecideBody) -> dict[str, Any]:
                      (f"user:{user['id']}", f"approval_{body.decision}", body.approval_id,
                       json.dumps({"payload_hash": h})))
         row = conn.execute(_APPROVAL_SQL, (body.approval_id,)).fetchone()
+    return _approval_view(row)
+
+
+class EditApproveBody(BaseModel):
+    telegram_user_id: int
+    approval_id: int
+    hash_prefix: str = Field(min_length=16, max_length=16)
+    text: str = Field(min_length=1, max_length=2200)
+
+
+@app.post("/internal/telegram/approval/edit-approve", dependencies=[Depends(require_service_token)])
+def telegram_edit_approve(body: EditApproveBody) -> dict[str, Any]:
+    """Edit & Approve (§4.1, §5): teks diedit manusia → approval BARU APPROVED (edited_by_human,
+    supersedes_approval_id) dengan hash baru; approval lama → SUPERSEDED. Satu transaksi."""
+    key = get_secret("payload_hmac_key").encode()
+    text = body.text.strip()
+    with psycopg.connect(dsn()) as conn:
+        user = _approver(conn, body.telegram_user_id, "approval_edit")
+        row = conn.execute("SELECT subject_type, subject_id, payload_json, payload_hash, knowledge_version, risk_flags, "
+                           "status, expires_at, expires_at < now(), anonymized_at FROM approvals "
+                           "WHERE id = %s FOR UPDATE", (body.approval_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
+        stype, sid, payload, h, kv, flags, current, expires_at, expired, anonymized = row
+        if current != "PENDING":
+            raise HTTPException(status_code=409, detail={"error": "ALREADY_DECIDED", "status": current})
+        if expired or anonymized:
+            raise HTTPException(status_code=409, detail={"error": "EXPIRED"})
+        if not hmac.compare_digest(h[:16], body.hash_prefix):
+            raise HTTPException(status_code=409, detail={"error": "HASH_MISMATCH"})
+        if not verify_payload_hash(payload, h, key):
+            raise HTTPException(status_code=409, detail={"error": "PAYLOAD_TAMPERED"})
+        banned = [b for (arr,) in conn.execute("SELECT banned_claims FROM brands") for b in arr]
+        hits = [b for b in banned if b and b.lower() in text.lower()]
+        if hits:
+            raise HTTPException(status_code=422, detail={"error": "BANNED_CLAIM", "detail": hits})
+        new_payload = dict(payload, text=text)
+        new_hash = payload_hash(new_payload, key)
+        conn.execute("UPDATE approvals SET status = 'SUPERSEDED' WHERE id = %s", (body.approval_id,))
+        new_id = conn.execute(
+            "INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, knowledge_version, risk_flags, "
+            "status, edited_by_human, supersedes_approval_id, decided_by, decided_via, telegram_user_id, decided_at, "
+            "expires_at) VALUES (%s,%s,%s,%s,%s,%s,'APPROVED',true,%s,%s,'telegram',%s,now(),%s) RETURNING id",
+            (stype, sid, json.dumps(new_payload, ensure_ascii=False), new_hash, kv, flags, body.approval_id,
+             user["id"], body.telegram_user_id, expires_at)).fetchone()[0]
+        conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) "
+                     "VALUES (%s, 'approval_edit_approve', 'approval', %s, %s)",
+                     (f"user:{user['id']}", new_id, json.dumps({"old_hash": h, "new_hash": new_hash,
+                                                                 "supersedes": body.approval_id})))
+        row = conn.execute(_APPROVAL_SQL, (new_id,)).fetchone()
     return _approval_view(row)
 
 

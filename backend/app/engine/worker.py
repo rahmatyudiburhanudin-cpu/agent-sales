@@ -75,12 +75,15 @@ def decided_approvals(ctx: Ctx) -> list[tuple[int, str]]:
         "WHERE c.status = 'AWAITING_APPROVAL' AND a.status IN ('APPROVED', 'REJECTED', 'REVISION')").fetchall()
     out = []
     for rid, cid, aid, status, note in rows:
-        def handle(rid=rid, cid=cid, status=status, note=note) -> str:
+        def handle(rid=rid, cid=cid, status=status, note=note, aid_=aid) -> str:
             if status == "REVISION":
                 return start_revision(ctx, rid, note or "perbaiki sesuai catatan approver")
             new = "SCHEDULED" if status == "APPROVED" else "REJECTED"
             with ctx.conn.transaction():
                 ctx.conn.execute("UPDATE content_items SET status = %s WHERE id = %s", (new, cid))
+                # Edit & Approve: caption mengikuti teks yang disetujui manusia (hashtag sudah di dalam teks)
+                ctx.conn.execute("UPDATE content_items c SET caption = a.payload_json->>'text', hashtags = '{}' "
+                                 "FROM approvals a WHERE a.id = %s AND a.edited_by_human AND c.id = %s", (aid_, cid))
                 ctx.conn.execute("UPDATE pipeline_runs SET status = %s, finished_at = CASE WHEN %s = 'REJECTED' "
                                  "THEN now() END WHERE id = %s", (new, new, rid))
             return new

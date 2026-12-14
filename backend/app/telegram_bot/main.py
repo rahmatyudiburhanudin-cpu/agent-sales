@@ -80,6 +80,11 @@ class ApiClient:
     async def approval(self, telegram_user_id: int, approval_id: int) -> dict:
         return await self._get(f"/internal/telegram/approval/{approval_id}", telegram_user_id)
 
+    async def edit_approve(self, telegram_user_id: int, approval_id: int, hash_prefix: str, text: str) -> dict:
+        return await self._post("/internal/telegram/approval/edit-approve", {
+            "telegram_user_id": telegram_user_id, "approval_id": approval_id, "hash_prefix": hash_prefix,
+            "text": text})
+
     async def decide(self, telegram_user_id: int, approval_id: int, decision: str, hash_prefix: str,
                      note: str | None = None) -> dict:
         return await self._post("/internal/telegram/approval/decide", {
@@ -287,10 +292,12 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
             return
         reply = await handle_text(api, update.effective_user.id, update.effective_message.text or "",
                                   context.user_data)
-        await update.effective_message.reply_text(reply or "Ketik /menu untuk melihat perintah.")
+        text, rows = reply if reply else ("Ketik /menu untuk melihat perintah.", None)
+        await update.effective_message.reply_text(text, reply_markup=_markup(rows))
 
     async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        context.user_data.pop("revise", None)
+        for k in ("revise", "edit", "edit_text"):
+            context.user_data.pop(k, None)
         if update.effective_message is not None:
             await update.effective_message.reply_text("Dibatalkan.")
 

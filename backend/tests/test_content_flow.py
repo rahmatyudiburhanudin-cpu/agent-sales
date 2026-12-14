@@ -122,7 +122,7 @@ def test_revision_flow_creates_new_approval(env, db):
         finally:
             await c.aclose()
     prompt, reply, no_mode = _run(revise())
-    assert "Ketik catatan revisi" in prompt and "dikirim" in reply and no_mode is None
+    assert "Ketik catatan revisi" in prompt and "dikirim" in reply[0] and no_mode is None
     assert db.execute("SELECT status, note FROM approvals WHERE id=%s", (aid,)).fetchone() == ("REVISION", "lebih singkat ya")
 
     assert worker.tick(ctx)["decisions"] == [(aid, "AWAITING_APPROVAL")]
@@ -197,3 +197,44 @@ def test_expiry_shown_in_wib():
     text, _ = ui.approval_message({"id": 1, "subject_id": 2, "status": "PENDING", "hash_prefix": "0" * 16,
                                    "expires_at": "2026-12-21T09:27:00+00:00", "payload": {"text": "x"}})
     assert "21-12-2026 16:27 WIB" in text
+
+
+def test_edit_and_approve(env, db):
+    pub = ListPublisher()
+    ctx = make_ctx(env, FakeLLM(analis=[ANALYSIS], penulis=[DRAFT], qa=[OK]), pub, knowledge="K",
+                   hmac_key=KEY.encode())
+    db.execute("UPDATE brands SET banned_claims = '{\"pasti ranking 1\"}'")
+    db.execute("INSERT INTO briefs (brand_id, goal, source) SELECT id, 'brief uji edit', 'web' FROM brands")
+    worker.tick(ctx)
+    aid = pub.events[-1]["approval_id"]
+    mine = "Caption buatan Matt: website UMKM, DM ya! #umkm"
+
+    async def go():
+        c = _client()
+        ud: dict = {}
+        try:
+            view = await c.approval(ADMIN, aid)
+            edit_btn = ui.approval_message(view)[1][1][0][1]
+            prompt, _ = await ui.handle_callback(c, ADMIN, edit_btn, ud)
+            bad_preview, bad_rows = await ui.handle_text(c, ADMIN, "Dijamin PASTI RANKING 1!", ud)
+            bad = await ui.handle_callback(c, ADMIN, bad_rows[0][0][1], ud)               # ditolak klaim
+            await ui.handle_callback(c, ADMIN, edit_btn, ud)
+            preview, rows = await ui.handle_text(c, ADMIN, mine, ud)
+            done = await ui.handle_callback(c, ADMIN, rows[0][0][1], ud)
+            replay = await ui.handle_callback(c, ADMIN, rows[0][0][1], ud)               # tombol ditekan lagi
+            return prompt, bad, preview, done, replay
+        finally:
+            await c.aclose()
+    prompt, bad, preview, done, replay = _run(go())
+    assert "Ketik/tempel caption" in prompt and "klaim terlarang" in bad[0]
+    assert mine in preview and "diedit manusia" in done[0] and "tidak ditemukan" in replay[0]
+
+    rows = db.execute("SELECT id, status, edited_by_human, supersedes_approval_id, payload_json->>'text', "
+                      "decided_via FROM approvals ORDER BY id").fetchall()
+    assert rows[0][1] == "SUPERSEDED"
+    new = rows[1]
+    assert new[1:] == ("APPROVED", True, aid, mine, "telegram")
+    assert worker.tick(ctx)["decisions"] == [(new[0], "SCHEDULED")]
+    assert db.execute("SELECT caption, status FROM content_items").fetchone() == (mine, "SCHEDULED")
+    a = db.execute("SELECT hashes_json FROM audit_log WHERE action='approval_edit_approve'").fetchone()[0]
+    assert a["supersedes"] == aid and a["old_hash"] != a["new_hash"]
