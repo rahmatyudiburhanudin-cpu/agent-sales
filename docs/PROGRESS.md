@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **140 lolos** (10 `ara_common` + 130 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **144 lolos** (10 `ara_common` + 134 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -43,7 +43,8 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] `0003_guards.sql`: trigger approval (hanya `api_role` yang bisa APPROVED lewat INSERT/UPDATE, wajib approver aktif, APPROVED immutable, transisi status, template degrade 1x/24 jam), guard `publish_jobs` (APPROVED, belum kedaluwarsa, belum dianonimkan, action cocok), append-only `usage_events` & `audit_log`, retensi hanya mengosongkan
 - [x] Runner migrasi `app/db/migrate.py` + `app/db/bootstrap.py` (migrasi + user login per container, idempotent)
 - [x] Tes keamanan DB terhadap PostgreSQL sungguhan (`backend/tests/test_db_guards.py`, 37 tes)
-- [ ] Cron retensi harian + perintah `lead forget <lead_id>` (§5.2)
+- [x] `lead forget <lead_id>` + retensi terjadwal (§5.2): `app/engine/retention.py` (sebagai `app_retention`, trigger DB aktif). `forget` = satu transaksi untuk messages, run_steps, approvals (payload text/target + note), lead_identities, leads; berlaku juga WON; `retention_runs` + `audit_log lead_forget` hanya jumlah baris. `run` = run_steps > 90 hari + lead non-WON sepi > 12 bulan (angka usulan, final manajemen). CLI `python -m app.engine.retention forget|run` (env `RETENTION_DATABASE_URL`). Tes `test_retention.py` (4)
+- [ ] Jadwalkan `retention run` harian di worker/scheduler — saat worker dibuat
 - [ ] Partisi `usage_events` — **[Nanti]**, sengaja tidak dibuat
 
 ### cost-gateway (§6)
