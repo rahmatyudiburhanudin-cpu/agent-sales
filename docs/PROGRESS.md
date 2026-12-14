@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **96 lolos** (10 `ara_common` + 86 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **107 lolos** (10 `ara_common` + 97 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -20,7 +20,8 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 | Infra server sendiri (compose, Caddy, ACL Redis) | `[~]` file ada, **belum diuji dengan Docker** |
 | Staging Railway | `[~]` cost-gateway **Active** + seed + uji LLM end-to-end **berhasil**; webhook-receiver **Online** (publik, signature diverifikasi) |
 | ig-gateway: token terenkripsi + OAuth CLI + refresh | ✅ selesai, 12 tes; HTTP read/write belum |
-| worker/agents, bot Telegram, dashboard | `[ ]` belum |
+| api internal + bot Telegram (`/start`, `/cost`, allowlist `users.telegram_user_id`) | ✅ selesai, 9 tes; belum dijalankan live |
+| worker/agents, approval Telegram, dashboard | `[ ]` belum |
 
 ---
 
@@ -89,7 +90,9 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] Tes `backend/tests/test_ig_gateway.py` (12 tes, HTTP Meta di-mock)
 - [ ] ig-gateway HTTP internal: endpoint read (insight, komentar, DM, status, kuota) + write (publish/kirim write-ahead) — Fase 1–2
 - [ ] Cron refresh harian di dalam ig-gateway + alert H-14/H-3 ke stream `notifications`
-- [ ] Bot Telegram dasar (memanggil api dengan token service) + `/cost` (§3, §7)
+- [x] Bot Telegram dasar + `/cost` (§3, §7): `app/telegram_bot/` (python-telegram-bot, polling, chat pribadi saja, tanpa akses DB) → `app/api/main.py` endpoint internal `/internal/telegram/me|cost` (Bearer `api_service_token`, identitas dari `from_user.id` dicocokkan ke `users.telegram_user_id` aktif; tidak terdaftar → 403 + `audit_log telegram_denied`). `app/api/cost_summary.py`: budget periode, biaya hari ini/bulan ini per layanan & agent (Asia/Jakarta). CLI `python -m app.api.users add|list|set-telegram|deactivate` (password scrypt, tampil sekali). Tes `test_api_telegram.py` (9)
+- [ ] Jalankan bot live: simpan `infra/secrets/telegram_bot_token`, daftarkan admin, jalankan api + bot (lokal ke Postgres Railway atau service Railway setelah Hobby)
+- [ ] Bot membaca stream `notifications` (alert budget 80%/100%, kurs basi, token IG) (§6.3)
 - [ ] Tes perilaku debounce ZSET (§4.2)
 - [ ] Halaman statis `/privacy` dan `/data-deletion` (§5.2)
 - [ ] Serializer JSON untuk arq (§8.3) — saat worker dibuat
