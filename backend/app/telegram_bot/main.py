@@ -16,7 +16,7 @@ import socket
 
 import httpx
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, filters
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from app.core.secrets import get_secret
 
@@ -58,9 +58,8 @@ class ApiClient:
         r.raise_for_status()
         return r.json()["chat_ids"]
 
-    async def set_limit(self, telegram_user_id: int, scope: str, limit_idr: int) -> dict:
-        r = await self._client.post("/internal/telegram/budget-limit", json={
-            "telegram_user_id": telegram_user_id, "scope": scope, "limit_idr": limit_idr})
+    async def _post(self, path: str, body: dict) -> dict:
+        r = await self._client.post(path, json=body)
         if r.status_code != 200:
             try:
                 detail = r.json().get("detail")
@@ -69,6 +68,23 @@ class ApiClient:
                 err = None
             raise ApiError(r.status_code, err)
         return r.json()
+
+    async def set_limit(self, telegram_user_id: int, scope: str, limit_idr: int) -> dict:
+        return await self._post("/internal/telegram/budget-limit", {
+            "telegram_user_id": telegram_user_id, "scope": scope, "limit_idr": limit_idr})
+
+    async def brief(self, telegram_user_id: int, text: str, image_keys: list[str] | None = None) -> dict:
+        return await self._post("/internal/telegram/brief", {
+            "telegram_user_id": telegram_user_id, "text": text, "image_keys": image_keys or []})
+
+    async def approval(self, telegram_user_id: int, approval_id: int) -> dict:
+        return await self._get(f"/internal/telegram/approval/{approval_id}", telegram_user_id)
+
+    async def decide(self, telegram_user_id: int, approval_id: int, decision: str, hash_prefix: str,
+                     note: str | None = None) -> dict:
+        return await self._post("/internal/telegram/approval/decide", {
+            "telegram_user_id": telegram_user_id, "approval_id": approval_id, "decision": decision,
+            "hash_prefix": hash_prefix, "note": note})
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -143,6 +159,10 @@ def _markup(rows) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup([[InlineKeyboardButton(t, callback_data=d) for t, d in row] for row in rows])
 
 
+BRIEF_HELP = ("Format: /brief <isi brief>\n"
+              "Contoh: /brief Promosi jasa website untuk UMKM, tekankan konsultasi gratis dan garansi 3 bulan")
+
+
 def consumer_name() -> str:
     return os.environ.get("RAILWAY_REPLICA_ID") or socket.gethostname()
 
@@ -162,9 +182,16 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
             # socket_timeout > block XREADGROUP (5 dtk); default redis-py 8 ~5 dtk → TimeoutError terus
             r = aioredis.Redis.from_url(redis_url, socket_timeout=30, socket_connect_timeout=10)
 
-            async def send(chat_id: int, text: str) -> None:
-                await app.bot.send_message(chat_id, text)
-            tasks.append(asyncio.create_task(run_forever(r, consumer_name(), api.recipients, send)))
+            async def send(chat_id: int, text: str, rows=None) -> None:
+                await app.bot.send_message(chat_id, text, reply_markup=_markup(rows))
+
+            async def render(ev: dict, chat_id: int):
+                # approval: isi diambil dari api (payload yang di-hash), per penerima (otorisasi per user)
+                if ev.get("kind") == "approval_request":
+                    from .approval import approval_message
+                    return approval_message(await api.approval(chat_id, ev["approval_id"]))
+                return None
+            tasks.append(asyncio.create_task(run_forever(r, consumer_name(), api.recipients, send, render)))
             log.info("pembaca stream notifications aktif")
         else:
             log.warning("BOT_REDIS_URL tidak diset: notifikasi otomatis NONAKTIF")
@@ -226,7 +253,52 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
         # pesan diganti → tombol lama hilang (konfirmasi tidak bisa ditekan dua kali)
         await q.edit_message_text(text, reply_markup=_markup(rows))
 
+    async def brief(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if update.effective_user is None or update.effective_message is None:
+            return
+        text = " ".join(context.args or []).strip()
+        if len(text) < 10:
+            await update.effective_message.reply_text(BRIEF_HELP)
+            return
+        try:
+            r = await api.brief(update.effective_user.id, text)
+            reply = (f"📥 Brief #{r['brief_id']} diterima. AI (Analis → Penulis → QA) sedang menyusun konten; "
+                     "draf akan muncul di sini untuk disetujui (±1–3 menit).")
+        except ApiError as e:
+            reply = (not_registered(update.effective_user.id) if e.error == "NOT_REGISTERED" else
+                     "⛔ Hanya approver/admin yang boleh mengirim brief." if e.status == 403 else
+                     "⚠️ Brief gagal disimpan, coba lagi.")
+        except httpx.HTTPError:
+            reply = "⚠️ Server tidak bisa dihubungi, brief BELUM tersimpan."
+        await update.effective_message.reply_text(reply)
+
+    async def approval_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        from .approval import handle_callback as approval_callback
+        q = update.callback_query
+        if q is None or q.data is None:
+            return
+        await q.answer()
+        text, rows = await approval_callback(api, q.from_user.id, q.data, context.user_data)
+        await q.edit_message_text(text, reply_markup=_markup(rows))
+
+    async def plain_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        from .approval import handle_text
+        if update.effective_user is None or update.effective_message is None:
+            return
+        reply = await handle_text(api, update.effective_user.id, update.effective_message.text or "",
+                                  context.user_data)
+        await update.effective_message.reply_text(reply or "Ketik /menu untuk melihat perintah.")
+
+    async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        context.user_data.pop("revise", None)
+        if update.effective_message is not None:
+            await update.effective_message.reply_text("Dibatalkan.")
+
     private = filters.ChatType.PRIVATE
+    application.add_handler(CommandHandler("brief", brief, filters=private))
+    application.add_handler(CommandHandler("batal", cancel, filters=private))
+    application.add_handler(CallbackQueryHandler(approval_button, pattern=r"^(apv|apd)\|"))
+    application.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, plain_text))
     application.add_handler(CommandHandler("start", start, filters=private))
     application.add_handler(CommandHandler("menu", menu, filters=private))
     application.add_handler(CommandHandler("help", help_, filters=private))

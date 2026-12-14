@@ -13,6 +13,7 @@ Dashboard (login, approvals, leads) menyusul di Fase 1–2.
 from __future__ import annotations
 
 import hmac
+import json
 import os
 from typing import Any
 
@@ -20,7 +21,8 @@ import httpx
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import BaseModel
+from ara_common import verify_payload_hash
+from pydantic import BaseModel, Field
 
 from app.core.secrets import get_secret
 
@@ -116,6 +118,99 @@ def telegram_budget_limit(body: BudgetLimitBody) -> dict[str, Any]:
         raise HTTPException(status_code=r.status_code if r.status_code < 500 else 502,
                             detail=detail if isinstance(detail, dict) else {"error": "COSTGW_ERROR"})
     return r.json()
+
+
+APPROVER_ROLES = ("admin", "approver")
+
+
+def _approver(conn: psycopg.Connection, telegram_user_id: int, action: str) -> dict[str, Any]:
+    user = _telegram_user(conn, telegram_user_id, action)
+    if user["role"] not in APPROVER_ROLES:
+        raise HTTPException(status_code=403, detail={"error": "FORBIDDEN_ROLE"})
+    return user
+
+
+class BriefBody(BaseModel):
+    telegram_user_id: int
+    text: str = Field(min_length=10, max_length=2000)
+    image_keys: list[str] = Field(default_factory=list, max_length=10)
+
+
+@app.post("/internal/telegram/brief", dependencies=[Depends(require_service_token)])
+def telegram_brief(body: BriefBody) -> dict[str, Any]:
+    """Brief dari Telegram → tabel briefs; worker mengambilnya (polling) dan menjalankan pipeline (§4.1)."""
+    with psycopg.connect(dsn(), autocommit=True) as conn:
+        user = _approver(conn, body.telegram_user_id, "brief")
+        brand = conn.execute("SELECT id FROM brands ORDER BY id LIMIT 1").fetchone()
+        if brand is None:
+            raise HTTPException(status_code=409, detail={"error": "NO_BRAND"})
+        bid = conn.execute("INSERT INTO briefs (brand_id, goal, image_keys, source, created_by) "
+                           "VALUES (%s, %s, %s, 'telegram', %s) RETURNING id",
+                           (brand[0], body.text.strip(), body.image_keys, user["id"])).fetchone()[0]
+    return {"brief_id": bid}
+
+
+def _approval_view(row) -> dict[str, Any]:
+    aid, subject_type, subject_id, payload, h, status, expires_at, decided_by_name, decided_at = row
+    return {"id": aid, "subject_type": subject_type, "subject_id": subject_id, "payload": payload,
+            "hash_prefix": h[:16], "status": status, "expires_at": expires_at.isoformat(),
+            "decided_by": decided_by_name, "decided_at": decided_at.isoformat() if decided_at else None}
+
+
+_APPROVAL_SQL = ("SELECT a.id, a.subject_type, a.subject_id, a.payload_json, a.payload_hash, a.status, a.expires_at, "
+                 "u.name, a.decided_at FROM approvals a LEFT JOIN users u ON u.id = a.decided_by WHERE a.id = %s")
+
+
+@app.get("/internal/telegram/approval/{approval_id}", dependencies=[Depends(require_service_token)])
+def telegram_approval(approval_id: int, telegram_user_id: int = Query(...)) -> dict[str, Any]:
+    with psycopg.connect(dsn(), autocommit=True) as conn:
+        _approver(conn, telegram_user_id, "approval_view")
+        row = conn.execute(_APPROVAL_SQL, (approval_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
+    return _approval_view(row)
+
+
+class DecideBody(BaseModel):
+    telegram_user_id: int
+    approval_id: int
+    decision: str = Field(pattern="^(approve|reject|revise)$")
+    hash_prefix: str = Field(min_length=16, max_length=16)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+@app.post("/internal/telegram/approval/decide", dependencies=[Depends(require_service_token)])
+def telegram_decide(body: DecideBody) -> dict[str, Any]:
+    """Keputusan manusia lewat Telegram (§5): approver terdaftar + payload_hash cocok + HMAC isi valid.
+    Hanya api_role yang bisa menulis APPROVED/REJECTED (dijaga juga trigger DB)."""
+    if body.decision == "revise" and not (body.note or "").strip():
+        raise HTTPException(status_code=422, detail={"error": "NOTE_REQUIRED"})
+    status = {"approve": "APPROVED", "reject": "REJECTED", "revise": "REVISION"}[body.decision]
+    key = get_secret("payload_hmac_key").encode()
+    with psycopg.connect(dsn()) as conn:
+        user = _approver(conn, body.telegram_user_id, "approval_decide")
+        row = conn.execute("SELECT payload_json, payload_hash, status, expires_at < now(), anonymized_at "
+                           "FROM approvals WHERE id = %s FOR UPDATE", (body.approval_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
+        payload, h, current, expired, anonymized = row
+        if current != "PENDING":
+            raise HTTPException(status_code=409, detail={"error": "ALREADY_DECIDED", "status": current})
+        if expired or anonymized:
+            raise HTTPException(status_code=409, detail={"error": "EXPIRED"})
+        if not hmac.compare_digest(h[:16], body.hash_prefix):
+            raise HTTPException(status_code=409, detail={"error": "HASH_MISMATCH"})  # tombol lama/dipalsukan
+        if not verify_payload_hash(payload, h, key):
+            raise HTTPException(status_code=409, detail={"error": "PAYLOAD_TAMPERED"})  # isi DB berubah
+        conn.execute("UPDATE approvals SET status = %s, decided_by = %s, decided_via = 'telegram', "
+                     "telegram_user_id = %s, note = %s, decided_at = now() WHERE id = %s",
+                     (status, user["id"], body.telegram_user_id, (body.note or "").strip() or None, body.approval_id))
+        conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) "
+                     "VALUES (%s, %s, 'approval', %s, %s)",
+                     (f"user:{user['id']}", f"approval_{body.decision}", body.approval_id,
+                      json.dumps({"payload_hash": h})))
+        row = conn.execute(_APPROVAL_SQL, (body.approval_id,)).fetchone()
+    return _approval_view(row)
 
 
 AUDIENCE_ROLES = {"admin": ("admin",), "approver": ("admin", "approver")}

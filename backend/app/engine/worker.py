@@ -1,0 +1,123 @@
+"""Worker konten (worker_role). Satu putaran (`tick`) tiap 5 detik:
+
+1. brief baru tanpa content_item (≤ 2 hari)      → start_run + resume_run
+2. approval konten yang sudah diputuskan manusia → APPROVED: content SCHEDULED · REJECTED: REJECTED
+                                                    REVISION: tulis ulang dengan catatan approver
+3. run BLOCKED_BUDGET                             → dicoba lagi tiap 10 menit (budget mungkin sudah dinaikkan)
+
+Antrean = tabel itu sendiri (polling) dengan pg_try_advisory_xact_lock per objek, sehingga dua worker tidak
+memproses hal yang sama. (§8.3 menyebut arq; untuk volume MVP polling DB cukup dan tanpa infrastruktur antrean.)
+
+    python -m app.engine.worker        # env WORKER_DATABASE_URL, COSTGW_URL, COSTGW_SERVICE_TOKEN,
+                                       #     PAYLOAD_HMAC_KEY, WORKER_REDIS_URL (notifikasi, opsional)
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+from typing import Any
+
+import psycopg
+
+from app.core.notify import Publisher, RedisPublisher
+
+from .content_pipeline import Ctx, make_ctx, resume_run, start_revision, start_run
+from .llm_client import CostGatewayClient
+
+log = logging.getLogger("worker")
+LOCK_BRIEF, LOCK_RUN = 720_000_000, 730_000_000
+BLOCKED_RETRY = "10 minutes"
+
+
+def _lock(conn: psycopg.Connection, base: int, obj_id: int) -> bool:
+    return conn.execute("SELECT pg_try_advisory_lock(%s)", (base + obj_id,)).fetchone()[0]
+
+
+def _unlock(conn: psycopg.Connection, base: int, obj_id: int) -> None:
+    conn.execute("SELECT pg_advisory_unlock(%s)", (base + obj_id,))
+
+
+def new_briefs(ctx: Ctx) -> list[str]:
+    out = []
+    ids = [r[0] for r in ctx.conn.execute(
+        "SELECT b.id FROM briefs b WHERE b.created_at > now() - interval '2 days' AND NOT EXISTS "
+        "(SELECT 1 FROM content_items c WHERE c.brief_id = b.id) ORDER BY b.id LIMIT 5").fetchall()]
+    for bid in ids:
+        if not _lock(ctx.conn, LOCK_BRIEF, bid):
+            continue
+        try:
+            if ctx.conn.execute("SELECT 1 FROM content_items WHERE brief_id = %s", (bid,)).fetchone():
+                continue  # diproses worker lain di antara SELECT dan lock
+            rid, _cid = start_run(ctx.conn, bid)
+        finally:
+            _unlock(ctx.conn, LOCK_BRIEF, bid)
+        out.append(_with_run_lock(ctx, rid, lambda: resume_run(ctx, rid)))
+    return out
+
+
+def _with_run_lock(ctx: Ctx, rid: int, fn) -> Any:
+    if not _lock(ctx.conn, LOCK_RUN, rid):
+        return None
+    try:
+        return fn()
+    finally:
+        _unlock(ctx.conn, LOCK_RUN, rid)
+
+
+def decided_approvals(ctx: Ctx) -> list[tuple[int, str]]:
+    """Content AWAITING_APPROVAL yang approval terbarunya sudah diputuskan."""
+    rows = ctx.conn.execute(
+        "SELECT p.id, c.id, a.id, a.status, a.note FROM content_items c "
+        "JOIN pipeline_runs p ON p.kind = 'content' AND p.ref_id = c.id "
+        "JOIN LATERAL (SELECT id, status, note FROM approvals WHERE subject_type = 'content' AND subject_id = c.id "
+        "              ORDER BY id DESC LIMIT 1) a ON true "
+        "WHERE c.status = 'AWAITING_APPROVAL' AND a.status IN ('APPROVED', 'REJECTED', 'REVISION')").fetchall()
+    out = []
+    for rid, cid, aid, status, note in rows:
+        def handle(rid=rid, cid=cid, status=status, note=note) -> str:
+            if status == "REVISION":
+                return start_revision(ctx, rid, note or "perbaiki sesuai catatan approver")
+            new = "SCHEDULED" if status == "APPROVED" else "REJECTED"
+            with ctx.conn.transaction():
+                ctx.conn.execute("UPDATE content_items SET status = %s WHERE id = %s", (new, cid))
+                ctx.conn.execute("UPDATE pipeline_runs SET status = %s, finished_at = CASE WHEN %s = 'REJECTED' "
+                                 "THEN now() END WHERE id = %s", (new, new, rid))
+            return new
+        out.append((aid, _with_run_lock(ctx, rid, handle)))
+    return out
+
+
+def blocked_runs(ctx: Ctx) -> list[str]:
+    ids = [r[0] for r in ctx.conn.execute(
+        "SELECT id FROM pipeline_runs WHERE kind = 'content' AND status = 'BLOCKED_BUDGET' "
+        f"AND blocked_at < now() - interval '{BLOCKED_RETRY}' ORDER BY id LIMIT 5").fetchall()]
+    return [_with_run_lock(ctx, rid, lambda rid=rid: resume_run(ctx, rid)) for rid in ids]
+
+
+def tick(ctx: Ctx) -> dict[str, Any]:
+    return {"briefs": new_briefs(ctx), "decisions": decided_approvals(ctx), "blocked": blocked_runs(ctx)}
+
+
+def main() -> None:  # pragma: no cover - loop proses
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    redis_url = os.environ.get("WORKER_REDIS_URL")
+    publisher: Publisher | None = RedisPublisher(redis_url) if redis_url else None
+    llm = CostGatewayClient()
+    log.info("worker konten aktif")
+    while True:
+        try:
+            with psycopg.connect(os.environ["WORKER_DATABASE_URL"], autocommit=True) as conn:
+                ctx = make_ctx(conn, llm, publisher)
+                while True:
+                    done = tick(ctx)
+                    if any(done.values()):
+                        log.info("tick: %s", done)
+                    time.sleep(5)
+        except Exception as e:
+            log.warning("worker error: %s: %s", type(e).__name__, str(e)[:200])
+            time.sleep(10)
+
+
+if __name__ == "__main__":
+    main()

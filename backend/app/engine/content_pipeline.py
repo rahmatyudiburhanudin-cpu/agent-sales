@@ -126,18 +126,29 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
             _set_status(conn, run_id, cid, "ANALYZING", blocked_step=None)
             analysis = _step(ctx, run_id, cid, "analis", sys_["analis"], f"BRIEF:\n{brief}")
 
+        # revisi dari approver memulai siklus tulis ulang baru (jatah 2x perbaikan dihitung sejak revisi terakhir)
+        rev = conn.execute("SELECT id, input_json FROM run_steps WHERE run_id = %s AND agent_role = 'revisi' "
+                           "ORDER BY id DESC LIMIT 1", (run_id,)).fetchone()
+        since = rev[0] if rev else 0
         rewrites = conn.execute("SELECT count(*) FROM run_steps WHERE run_id = %s AND agent_role = 'penulis' "
-                                "AND status = 'done'", (run_id,)).fetchone()[0]
+                                "AND status = 'done' AND id > %s", (run_id, since)).fetchone()[0]
         draft = prev("penulis") if step == "TEXT_QA" else None
-        issues: list[str] = (prev("qa") or {}).get("issues", []) if rewrites else []
+        if rewrites:
+            issues: list[str] = (prev("qa") or {}).get("issues", [])
+        else:
+            issues = [rev[1]["note"]] if rev else []
+        approver_note = rev[1]["note"] if rev else None
         while True:
             if draft is None:
                 if rewrites > MAX_REWRITES:
                     break
                 _set_status(conn, run_id, cid, "WRITING", blocked_step=None)
                 user = f"BRIEF:\n{brief}\n\nHASIL ANALIS:\n{json.dumps(analysis, ensure_ascii=False)}"
-                if issues:
-                    user += "\n\nPERBAIKI MASALAH QA BERIKUT:\n- " + "\n- ".join(issues)
+                if approver_note:
+                    user += f"\n\nREVISI WAJIB DARI APPROVER (manusia):\n{approver_note}"
+                qa_issues = [i for i in issues if i != approver_note]
+                if qa_issues:
+                    user += "\n\nPERBAIKI MASALAH QA BERIKUT:\n- " + "\n- ".join(qa_issues)
                 draft = _step(ctx, run_id, cid, "penulis", sys_["penulis"], user)
                 rewrites += 1
             caption = str(draft.get("caption", "")).strip()
@@ -167,6 +178,16 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
         _notify(ctx, {"kind": "content_failed", "audience": "admin", "run_id": run_id, "content_id": cid,
                       "reason": str(e)[:200], "issues": []})
         return "FAILED"
+
+
+def start_revision(ctx: Ctx, run_id: int, note: str) -> str:
+    """Approver minta revisi (approval REVISION): tulis ulang dengan catatan, QA, lalu approval baru."""
+    cid = ctx.conn.execute("SELECT ref_id FROM pipeline_runs WHERE id = %s", (run_id,)).fetchone()[0]
+    with ctx.conn.transaction():
+        ctx.conn.execute("INSERT INTO run_steps (run_id, agent_role, status, input_json, finished_at) "
+                         "VALUES (%s, 'revisi', 'done', %s, now())", (run_id, json.dumps({"note": note[:2000]})))
+        _set_status(ctx.conn, run_id, cid, "WRITING", blocked_step=None)
+    return resume_run(ctx, run_id)
 
 
 def _now(conn: psycopg.Connection):

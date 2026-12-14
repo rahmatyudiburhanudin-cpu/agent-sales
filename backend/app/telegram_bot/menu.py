@@ -24,6 +24,7 @@ PRESETS = [100_000, 300_000, 500_000, 1_000_000, 2_000_000, 5_000_000]
 
 COMMANDS = [  # untuk tombol "Menu" bawaan Telegram (set_my_commands)
     ("menu", "Buka menu bertombol"),
+    ("brief", "Minta AI membuat konten, mis. /brief promosi website UMKM"),
     ("cost", "Pemakaian & sisa budget AI bulan ini"),
     ("setlimit", "Ubah limit budget (admin), mis. /setlimit total 500rb"),
     ("help", "Penjelasan semua fitur"),
@@ -32,6 +33,15 @@ COMMANDS = [  # untuk tombol "Menu" bawaan Telegram (set_my_commands)
 HELP_TEXT = """❓ Panduan bot ARA Sales Agent
 
 Bot ini adalah panel kontrol AI Sales Agent. Semua aksi keluar (posting, balas DM/komentar) nantinya WAJIB disetujui manusia lewat bot ini.
+
+📝 Buat konten  (/brief)
+Ketik /brief diikuti isi brief, mis. /brief Promosi jasa website untuk UMKM, tekankan konsultasi gratis.
+Tim AI bekerja berurutan: Analis (menentukan sudut konten) → Penulis (caption + hashtag) → QA (cek fakta,
+klaim terlarang, CTA; maks. 2x perbaikan). Draf lalu dikirim ke sini dengan tombol:
+• ✅ Setujui — konten masuk antrean posting (posting ke Instagram aktif setelah integrasi Meta)
+• ✏️ Revisi — ketik catatan, AI menulis ulang lalu draf baru dikirim lagi
+• ❌ Tolak — konten dibatalkan
+Setujui/Tolak selalu minta konfirmasi. Tidak ada yang diposting tanpa persetujuan manusia.
 
 💰 Biaya AI  (/cost)
 Melihat pemakaian AI bulan ini dibanding budget:
@@ -46,18 +56,21 @@ Mengatur batas budget per bulan. Lewat tombol: pilih scope → pilih nominal →
 🔒 Keamanan
 Hanya akun Telegram yang didaftarkan admin yang bisa memakai bot. Akun lain ditolak dan percobaannya dicatat.
 
+🔔 Notifikasi otomatis
+Budget 80%/100%, konten gagal/terhenti, kurs basi, token Instagram, ringkasan biaya mingguan (Senin).
+
 🔜 Segera hadir
-• Notifikasi otomatis saat budget 80% / 100%
-• Approval konten & balasan lead (Setujui / Edit / Tolak)
-• Kirim brief + foto untuk dibuatkan konten"""
+• Edit & Setujui (ubah teks sendiri) dan foto lampiran untuk brief
+• Posting ke Instagram & balasan DM/komentar (setelah integrasi Meta)"""
 
 
 def main_menu(role: str) -> tuple[str, Rows]:
-    rows: Rows = [[("💰 Biaya AI", "menu|cost")]]
+    rows: Rows = [[("📝 Buat konten", "menu|brief"), ("💰 Biaya AI", "menu|cost")]]
     if role == "admin":
         rows.append([("⚙️ Ubah limit budget", "menu|limit")])
     rows.append([("❓ Bantuan & penjelasan fitur", "menu|help")])
     text = ("📋 Menu ARA Sales Agent\n\n"
+            "📝 Buat konten — kirim brief, AI menyusun caption untuk disetujui\n"
             "💰 Biaya AI — pemakaian & sisa budget bulan ini\n"
             + ("⚙️ Ubah limit — atur batas budget per bulan\n" if role == "admin" else "")
             + "❓ Bantuan — penjelasan tiap fitur\n\nPilih menu di bawah:")
@@ -97,6 +110,11 @@ async def handle_callback(api: "ApiClient", telegram_user_id: int, data: str) ->
             if len(parts) == 3 and parts[1] in SCOPE_LABEL and parts[2].isdigit():
                 return await setlimit_confirm(api, telegram_user_id, parts[1], int(parts[2])), BACK
             return "Dibatalkan. Limit tidak diubah.", BACK
+        if kind == "menu" and parts[1:] == ["brief"]:
+            return ("📝 Buat konten\nKetik /brief lalu isi brief-nya, contoh:\n"
+                    "/brief Promosi jasa website untuk UMKM, tekankan konsultasi gratis dan garansi 3 bulan\n\n"
+                    "AI (Analis → Penulis → QA) menyusun caption, lalu draf dikirim ke sini dengan tombol "
+                    "Setujui / Revisi / Tolak."), BACK
         if kind == "menu" and parts[1:] == ["help"]:
             return HELP_TEXT, BACK
         u = await api.me(telegram_user_id)  # semua layar lain butuh user terdaftar

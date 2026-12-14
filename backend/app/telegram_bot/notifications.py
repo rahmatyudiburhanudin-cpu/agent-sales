@@ -52,6 +52,13 @@ def format_notification(ev: dict[str, Any]) -> str | None:
         return (f"⚠️ Estimasi token agent {ev['agent']} meleset {ev['ratio']}x "
                 f"(estimasi {ev['est_input_tokens']}, aktual {ev['actual_input_tokens']} token input, {ev['model']}).\n"
                 "Cek agents.chars_per_token atau prompt yang berubah. Budget tetap aman (dicatat biaya aktual).")
+    if ev.get("kind") == "content_failed":
+        issues = "".join(f"\n• {i}" for i in ev.get("issues") or [])
+        return (f"❌ Konten #{ev['content_id']} gagal dibuat: {ev.get('reason', '-')}{issues}\n"
+                "Kirim /brief baru bila perlu.")
+    if ev.get("kind") == "content_blocked":
+        return (f"⛔ Konten #{ev['content_id']} berhenti di langkah {ev['step']} karena budget habis.\n"
+                "Naikkan limit (/setlimit); worker melanjutkan otomatis dari langkah yang sama dalam ±10 menit.")
     if ev.get("kind") == "fx_stale":
         last = ev.get("last_date") or "belum pernah"
         return (f"⚠️ Kurs USD→IDR basi (terakhir: {last}).\nJob kurs harian gagal. Setelah 5 hari tanpa kurs, "
@@ -76,7 +83,7 @@ async def ensure_group(r) -> None:
 
 
 async def process_batch(r, consumer: str, recipients: Callable[[str], Awaitable[list[int]]], send: Send,
-                        *, pending: bool, block_ms: int = 5000) -> int:
+                        *, pending: bool, block_ms: int = 5000, render=None) -> int:
     """Proses satu batch. Kembalikan jumlah pesan yang di-ACK."""
     resp = await r.xreadgroup(GROUP, consumer, {STREAM: "0" if pending else ">"}, count=20,
                               block=None if pending else block_ms)
@@ -92,10 +99,14 @@ async def process_batch(r, consumer: str, recipients: Callable[[str], Awaitable[
                 acked += 1
                 continue
             text = format_notification(ev)
-            if text is not None:
+            if text is not None or render is not None:
                 try:
                     for chat_id in await recipients(ev.get("audience", "admin")):
-                        await send(chat_id, text)
+                        custom = await render(ev, chat_id) if render is not None else None
+                        if custom is not None:
+                            await send(chat_id, custom[0], custom[1])
+                        elif text is not None:
+                            await send(chat_id, text)
                 except Exception as e:  # biarkan pending → dicoba lagi
                     log.warning("kirim notifikasi %s gagal: %s", msg_id, type(e).__name__)
                     return acked
@@ -106,12 +117,12 @@ async def process_batch(r, consumer: str, recipients: Callable[[str], Awaitable[
     return acked
 
 
-async def run_forever(r, consumer: str, recipients, send: Send) -> None:
+async def run_forever(r, consumer: str, recipients, send: Send, render=None) -> None:
     await ensure_group(r)
     while True:
         try:
-            await process_batch(r, consumer, recipients, send, pending=True)   # sisa yang gagal dulu
-            await process_batch(r, consumer, recipients, send, pending=False)  # lalu pesan baru (block 5 dtk)
+            await process_batch(r, consumer, recipients, send, pending=True, render=render)   # sisa gagal dulu
+            await process_batch(r, consumer, recipients, send, pending=False, render=render)  # lalu pesan baru
         except asyncio.CancelledError:
             raise
         except Exception as e:
