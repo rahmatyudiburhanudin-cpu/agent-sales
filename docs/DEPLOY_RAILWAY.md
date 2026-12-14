@@ -47,7 +47,7 @@ Di device lain, buat ulang ketiga file `.env` dengan format template di bagian p
    | Field | Isi |
    |---|---|
    | Pre-deploy Command | `python -m app.db.bootstrap` |
-   | Custom Start Command | `uvicorn app.cost_gateway.main:app --host :: --port 8100` |
+   | Custom Start Command | `uvicorn app.cost_gateway.main:app --host 0.0.0.0 --port 8100` |
    | Healthcheck Path | `/health` (timeout `60`) |
    | Restart Policy | On Failure, max retries `5` |
 
@@ -69,7 +69,7 @@ Di device lain, buat ulang ketiga file `.env` dengan format template di bagian p
 1. **+ Create** → **GitHub Repo** → repo yang sama → ganti nama menjadi **`webhook-receiver`**.
 2. **Settings → Build**: Builder **Dockerfile**, Dockerfile Path `backend/Dockerfile`, Watch Paths `/backend/app/webhook_receiver/**`, `/backend/app/core/**`.
 3. **Settings → Deploy**: Custom Start Command
-   `uvicorn app.webhook_receiver.main:app --host :: --port 8080 --proxy-headers --forwarded-allow-ips=*`,
+   `uvicorn app.webhook_receiver.main:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips=*`,
    Healthcheck Path `/health`. **Tanpa** pre-deploy command.
 4. **Settings → Networking → Generate Domain** (port **8080**). Kamu akan dapat `xxx.up.railway.app`.
 5. **Variables** → **Raw Editor** → tempel isi `infra/secrets/railway/3-webhook-receiver.env` → **Update Variables**.
@@ -117,6 +117,7 @@ PY
 | Healthcheck cost-gateway gagal, log `password authentication failed for user "app_costgw"` | Shared variable `DB_PASSWORD_APP_COSTGW` berubah setelah role dibuat. Redeploy (pre-deploy akan `ALTER ROLE` dengan password terbaru) |
 | Variable tampil literal `${{shared.…}}` | Shared Variables (Langkah 2) belum diisi, atau nama berbeda |
 | `${{Postgres.…}}` kosong | Nama service database bukan `Postgres`. Ganti nama service, atau ubah referensinya |
+| Healthcheck gagal 5 menit (Build & Deploy sukses) | Start command memakai `--host ::` (Python = IPv6 saja). Pakai `--host 0.0.0.0`. Cek juga `/ready` untuk koneksi DB |
 | webhook-receiver 502 | Port domain tidak 8080. Settings → Networking → ubah target port ke 8080 |
 
 ## Batasan yang disadari

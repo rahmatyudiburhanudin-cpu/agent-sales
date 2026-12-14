@@ -61,9 +61,19 @@ def load_agent(conn: psycopg.Connection, role: str) -> AgentConfig:
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    with psycopg.connect(dsn(), connect_timeout=5) as c:
-        c.execute("SELECT 1")
+    """Liveness: proses hidup. Dipakai healthcheck platform; sengaja TIDAK menyentuh DB."""
     return {"status": "ok"}
+
+
+@app.get("/ready")
+def ready() -> dict[str, str]:
+    """Readiness: koneksi DB sebagai app_costgw berhasil (untuk diagnosis & monitor)."""
+    try:
+        with psycopg.connect(dsn(), connect_timeout=5) as c:
+            c.execute("SELECT 1")
+    except Exception as e:  # pesan ringkas, tanpa membocorkan DSN
+        raise HTTPException(status_code=503, detail={"error": "DB_UNAVAILABLE", "detail": type(e).__name__})
+    return {"status": "ready"}
 
 
 @app.post("/v1/llm/complete", dependencies=[Depends(require_token)])

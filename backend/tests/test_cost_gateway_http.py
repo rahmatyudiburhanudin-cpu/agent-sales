@@ -30,6 +30,18 @@ def api(db, pg_cluster, monkeypatch):
 BODY = {"agent_role": "penulis", "system": "s", "messages": [{"role": "user", "content": "x"}]}
 
 
+def test_health_does_not_need_db(monkeypatch):
+    monkeypatch.setenv("COSTGW_DATABASE_URL", "host=127.0.0.1 port=1 dbname=x user=x")  # DB tidak bisa dihubungi
+    c = TestClient(cg.app)
+    assert c.get("/health").json() == {"status": "ok"}
+    r = c.get("/ready")
+    assert r.status_code == 503 and r.json()["detail"]["error"] == "DB_UNAVAILABLE"
+
+
+def test_ready_ok_with_db(api):
+    assert api.get("/ready").json() == {"status": "ready"}
+
+
 def test_requires_service_token(api):
     assert api.post("/v1/llm/complete", json=BODY).status_code == 401
     assert api.post("/v1/llm/complete", json=BODY, headers={"Authorization": "Bearer salah"}).status_code == 401

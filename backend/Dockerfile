@@ -14,4 +14,5 @@ RUN pip install /srv/packages/ara_common /srv/backend
 WORKDIR /srv/backend
 USER app
 EXPOSE 8000
-CMD ["python", "-c", "print('set start command per service')"]
+# Sengaja GAGAL bila start command per service belum diset (supaya tidak tampil "Completed" palsu)
+CMD ["sh", "-c", "echo 'ERROR: start command belum diset untuk service ini (lihat docs/DEPLOY_RAILWAY.md)' >&2; exit 1"]
