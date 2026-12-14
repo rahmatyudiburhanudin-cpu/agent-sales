@@ -13,6 +13,7 @@ Docker Compose me-mount setiap file **hanya** ke container pemiliknya (ARCHITECT
 | `payload_hmac_key` | api, worker, ig-gateway | `python -c "import secrets; print(secrets.token_hex(32))"` |
 | `telegram_bot_token` | telegram-bot | @BotFather |
 | `api_service_token` | api, telegram-bot | `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
+| `costgw_admin_token` | api, cost-gateway | sama seperti di atas (terpisah dari token LLM; worker tidak memegangnya) |
 | `jwt_signing_key` | api | `python -c "import secrets; print(secrets.token_hex(32))"` |
 | `db_password_<role>` | container pemilik role | `python -c "import secrets; print(secrets.token_urlsafe(24))"` |
 | `redis_password_<user>` | container pemilik user | sama seperti di atas |

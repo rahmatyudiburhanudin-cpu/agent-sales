@@ -137,3 +137,102 @@ def test_format_cost_edge_cases():
                                                           "reserved_idr": 20}],
                         "today_by_service": [], "month_by_service": [], "month_by_agent": [], "fx": None})
     assert "⛔" in over and "ditahan Rp20" in over
+
+
+# ------------------------------------------------------------------ /setlimit (bot → api → cost-gateway)
+import app.cost_gateway.main as cg_main  # noqa: E402
+from app.cost_gateway.admin import InvalidBudget, set_budget_limit  # noqa: E402
+from app.telegram_bot.formatting import parse_amount, parse_setlimit  # noqa: E402
+from app.telegram_bot.main import setlimit_confirm, setlimit_prompt  # noqa: E402
+
+ADMIN_TOKEN = "costgw-admin-test"
+
+
+@pytest.fixture()
+def wired(api, pg_cluster, monkeypatch):
+    """api memanggil cost-gateway sungguhan (in-process) dengan token admin."""
+    monkeypatch.setenv("COSTGW_ADMIN_TOKEN", ADMIN_TOKEN)
+    monkeypatch.setenv("COSTGW_DATABASE_URL",
+                       f"host=127.0.0.1 port={pg_cluster['port']} dbname=ara_test user=app_costgw")
+    cg = TestClient(cg_main.app)
+
+    def fake_post(url, json, headers, timeout):
+        return cg.post(url.split("8100", 1)[1], json=json, headers=headers)
+    monkeypatch.setattr(api_main.httpx, "post", fake_post)
+    return api
+
+
+def test_parse_amount_and_args():
+    assert parse_amount("500rb") == 500_000 and parse_amount("500k") == 500_000
+    assert parse_amount("1jt") == 1_000_000 and parse_amount("1,5jt") == 1_500_000
+    assert parse_amount("500.000") == 500_000 and parse_amount("Rp 750.000") == 750_000
+    assert parse_amount("abc") is None and parse_amount("-5rb") is None and parse_amount("") is None
+    assert parse_setlimit(["lead", "100rb"]) == ("lead_cap", 100_000)
+    assert parse_setlimit(["kenari", "1jt"]) == ("deepseek", 1_000_000)
+    assert parse_setlimit(["seedance", "1jt"]) is None and parse_setlimit(["total"]) is None
+
+
+def test_admin_sets_limit_end_to_end(wired, db, as_role):
+    _admin(as_role("app_api"))
+    _seed_cost(db)
+    db.execute("UPDATE budgets SET alert_80_sent_at = now(), alert_100_sent_at = now() WHERE scope='total'")
+
+    async def run():
+        c = _bot_client()
+        try:
+            prompt = await setlimit_prompt(c, TG_ADMIN, ["total", "1jt"])
+            done = await setlimit_confirm(c, TG_ADMIN, "total", 1_000_000)
+        finally:
+            await c.aclose()
+        return prompt, done
+
+    (text, confirm), done = asyncio.run(run())
+    assert confirm == ("total", 1_000_000) and "Rp1.000.000" in text
+    assert "Rp500.000 → Rp1.000.000" in done
+    limit, a80, a100 = db.execute("SELECT limit_idr, alert_80_sent_at, alert_100_sent_at FROM budgets "
+                                  "WHERE scope='total'").fetchone()
+    # 420rb / 1jt = 42% → alert 80% & 100% di-reset supaya bisa terkirim lagi
+    assert limit == 1_000_000 and a80 is None and a100 is None
+    actor, action, h = db.execute("SELECT actor, action, hashes_json FROM audit_log "
+                                  "WHERE action='budget_limit_set'").fetchone()
+    assert actor.startswith("user:") and h["old_limit_idr"] == 500_000 and h["new_limit_idr"] == 1_000_000
+
+
+def test_non_admin_cannot_set_limit(wired, db, as_role):
+    add_user(as_role("app_api"), name="Sales", email="s@contoh.id", role="approver", telegram_id=222)
+    _seed_cost(db)
+
+    async def run():
+        c = _bot_client()
+        try:
+            return (await setlimit_prompt(c, 222, ["total", "1jt"]),
+                    await setlimit_confirm(c, 222, "total", 1_000_000),   # tombol dipalsukan
+                    await setlimit_confirm(c, 999, "total", 1_000_000))
+        finally:
+            await c.aclose()
+
+    (text, confirm), forged, stranger = asyncio.run(run())
+    assert confirm is None and "Hanya admin" in text and "Hanya admin" in forged
+    assert "belum terdaftar" in stranger
+    assert db.execute("SELECT limit_idr FROM budgets WHERE scope='total'").fetchone()[0] == 500_000
+
+
+def test_costgw_admin_endpoint_requires_admin_token(wired, monkeypatch):
+    monkeypatch.setenv("COSTGW_SERVICE_TOKEN", "llm-token")
+    cg = TestClient(cg_main.app)
+    body = {"scope": "total", "limit_idr": 1, "admin_user_id": 1}
+    assert cg.post("/v1/admin/budget-limit", json=body).status_code == 401
+    # token LLM (dipegang worker) TIDAK bisa mengubah budget
+    assert cg.post("/v1/admin/budget-limit", json=body,
+                   headers={"Authorization": "Bearer llm-token"}).status_code == 401
+
+
+def test_set_budget_limit_creates_and_validates(db, as_role):
+    conn = as_role("app_costgw")
+    r = set_budget_limit(conn, scope="claude", limit_idr=250_000, admin_user_id=1)
+    assert r["old_limit_idr"] is None
+    assert db.execute("SELECT lock_rank, limit_idr FROM budgets WHERE scope='claude'").fetchone() == (2, 250_000)
+    for bad in [dict(scope="x", limit_idr=1), dict(scope="total", limit_idr=-1),
+                dict(scope="total", limit_idr=100_000_001)]:
+        with pytest.raises(InvalidBudget):
+            set_budget_limit(conn, admin_user_id=1, **bad)

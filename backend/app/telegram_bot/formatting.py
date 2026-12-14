@@ -46,6 +46,45 @@ def format_cost(s: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+SCOPE_ALIAS = {"total": "total", "claude": "claude", "deepseek": "deepseek", "kenari": "deepseek",
+               "lead": "lead_cap", "lead_cap": "lead_cap", "p0": "lead_cap"}
+SETLIMIT_HELP = ("Format: /setlimit <scope> <nominal>\n"
+                 "scope: total, claude, deepseek, lead\n"
+                 "nominal: 500000, 500.000, 500rb, 500k, 1jt, 1,5jt\n"
+                 "Contoh: /setlimit total 500rb")
+
+
+def parse_amount(text: str) -> int | None:
+    """'500rb' → 500000, '1,5jt' → 1500000, '500.000' → 500000. None bila tidak valid."""
+    t = text.strip().lower().replace("rp", "").replace(" ", "")
+    mult = 1
+    for suffix, m in (("juta", 1_000_000), ("jt", 1_000_000), ("ribu", 1_000), ("rb", 1_000), ("k", 1_000)):
+        if t.endswith(suffix):
+            t, mult = t[: -len(suffix)], m
+            break
+    if not t:
+        return None
+    if mult == 1:
+        t = t.replace(".", "").replace(",", "")
+        return int(t) if t.isdigit() else None
+    t = t.replace(",", ".")
+    try:
+        v = float(t)
+    except ValueError:
+        return None
+    return int(round(v * mult)) if v >= 0 else None
+
+
+def parse_setlimit(args: list[str]) -> tuple[str, int] | None:
+    if len(args) != 2:
+        return None
+    scope = SCOPE_ALIAS.get(args[0].lower())
+    amount = parse_amount(args[1])
+    if scope is None or amount is None:
+        return None
+    return scope, amount
+
+
 def not_registered(telegram_user_id: int) -> str:
     return (f"⛔ Akun Telegram ini belum terdaftar.\nID kamu: {telegram_user_id}\n"
             "Minta admin mendaftarkan ID ini, lalu coba lagi.")

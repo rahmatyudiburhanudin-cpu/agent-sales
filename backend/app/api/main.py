@@ -5,6 +5,7 @@
 Endpoint internal (Authorization: Bearer <api_service_token>), dipanggil telegram-bot:
     GET /internal/telegram/me?telegram_user_id=…     → identitas user terdaftar
     GET /internal/telegram/cost?telegram_user_id=…   → ringkasan biaya (/cost)
+    POST /internal/telegram/budget-limit             → ubah limit (admin) lewat cost-gateway
 Identitas dari `from_user.id` dicocokkan ke users.telegram_user_id (aktif). Yang tidak terdaftar → 403
 dan dicatat di audit_log (tanpa teks pesan). Bot tidak punya akses DB (ARCHITECTURE.md §7).
 Dashboard (login, approvals, leads) menyusul di Fase 1–2.
@@ -15,8 +16,10 @@ import hmac
 import os
 from typing import Any
 
+import httpx
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from pydantic import BaseModel
 
 from app.core.secrets import get_secret
 
@@ -46,6 +49,32 @@ def _telegram_user(conn: psycopg.Connection, telegram_user_id: int, action: str)
                      "VALUES ('telegram-bot', 'telegram_denied', 'telegram_user', %s)", (telegram_user_id,))
         raise HTTPException(status_code=403, detail={"error": "NOT_REGISTERED", "action": action})
     return {"id": row[0], "name": row[1], "role": row[2]}
+
+
+class BudgetLimitBody(BaseModel):
+    telegram_user_id: int
+    scope: str
+    limit_idr: int
+
+
+@app.post("/internal/telegram/budget-limit", dependencies=[Depends(require_service_token)])
+def telegram_budget_limit(body: BudgetLimitBody) -> dict[str, Any]:
+    """Hanya admin. Penulisan dilakukan cost-gateway (api tidak punya hak tulis budgets)."""
+    with psycopg.connect(dsn(), autocommit=True) as conn:
+        user = _telegram_user(conn, body.telegram_user_id, "budget_limit")
+    if user["role"] != "admin":
+        raise HTTPException(status_code=403, detail={"error": "FORBIDDEN_ROLE"})
+    try:
+        r = httpx.post(os.environ.get("COSTGW_URL", "http://localhost:8100") + "/v1/admin/budget-limit",
+                       json={"scope": body.scope, "limit_idr": body.limit_idr, "admin_user_id": user["id"]},
+                       headers={"Authorization": f"Bearer {get_secret('costgw_admin_token')}"}, timeout=15)
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=503, detail={"error": "COSTGW_UNAVAILABLE", "detail": type(e).__name__})
+    if r.status_code != 200:
+        detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else None
+        raise HTTPException(status_code=r.status_code if r.status_code < 500 else 502,
+                            detail=detail if isinstance(detail, dict) else {"error": "COSTGW_ERROR"})
+    return r.json()
 
 
 @app.get("/health")

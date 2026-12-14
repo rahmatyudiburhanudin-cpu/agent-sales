@@ -5,6 +5,7 @@
 Endpoint:
     GET  /health
     POST /v1/llm/complete   (Authorization: Bearer <costgw_service_token>)
+    POST /v1/admin/budget-limit (Authorization: Bearer <costgw_admin_token>, hanya api)
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from pydantic import BaseModel, Field
 from app.core.secrets import get_secret
 
 from . import budget
+from .admin import InvalidBudget, set_budget_limit
 from .llm import AgentConfig, ModelRefused, OutputTruncated, ProviderBalanceExhausted, call_claude
 from .llm_openai import call_openai_compatible
 from .money import StaleFxError
@@ -74,6 +76,30 @@ def ready() -> dict[str, str]:
     except Exception as e:  # pesan ringkas, tanpa membocorkan DSN
         raise HTTPException(status_code=503, detail={"error": "DB_UNAVAILABLE", "detail": type(e).__name__})
     return {"status": "ready"}
+
+
+def require_admin_token(authorization: str = Header(default="")) -> None:
+    """Token terpisah dari token LLM: hanya api yang memegangnya (worker tidak bisa mengubah budget)."""
+    expected = get_secret("costgw_admin_token")
+    given = authorization.removeprefix("Bearer ").strip()
+    if not given or not hmac.compare_digest(given, expected):
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+
+class BudgetLimitRequest(BaseModel):
+    scope: str
+    limit_idr: int
+    admin_user_id: int
+
+
+@app.post("/v1/admin/budget-limit", dependencies=[Depends(require_admin_token)])
+def admin_budget_limit(req: BudgetLimitRequest) -> dict[str, Any]:
+    with psycopg.connect(dsn()) as conn:
+        try:
+            return set_budget_limit(conn, scope=req.scope, limit_idr=req.limit_idr,
+                                    admin_user_id=req.admin_user_id)
+        except InvalidBudget as e:
+            raise HTTPException(422, {"error": "INVALID_BUDGET", "detail": str(e)})
 
 
 @app.post("/v1/llm/complete", dependencies=[Depends(require_token)])
