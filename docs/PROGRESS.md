@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **125 lolos** (10 `ara_common` + 115 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **135 lolos** (10 `ara_common` + 125 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -99,7 +99,8 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [ ] Notifikasi operasional (kurs basi, saldo provider, token IG, gateway tidak sehat) — memakai jalur yang sama
 - [ ] Bot membaca stream `notifications` (alert budget 80%/100%, kurs basi, token IG) (§6.3)
 - [ ] Tes perilaku debounce ZSET (§4.2)
-- [ ] Halaman statis `/privacy` dan `/data-deletion` (§5.2)
+- [x] Halaman `/privacy` dan `/data-deletion` (§5.2) di api (`app/api/legal.py`): data yang disimpan, tujuan, pemroses + transfer luar negeri (Anthropic AS; DeepSeek tanpa data customer), retensi (usulan §5.2, **final menunggu manajemen**), cara hapus (DM "hapus data saya"/email), ringkasan English. Env `PRIVACY_CONTACT_EMAIL` (**wajib diisi sebelum didaftarkan ke Meta**), `LEGAL_ENTITY_NAME`, `HOSTING_LOCATION`. Callback Meta `POST /webhooks/meta/data-deletion` di **webhook-receiver** (butuh app secret): verifikasi `signed_request`, XADD `meta_events` kind=data_deletion, balas `{url, confirmation_code}`. Penyaring path publik di api: dari internet hanya `/privacy`, `/data-deletion`, `/health` (pengganti Caddy di Railway). Tes `test_legal_pages.py` (10)
+- [ ] Worker memproses event `data_deletion` (cabut token IG + `lead forget`) — saat worker dibuat
 - [ ] Serializer JSON untuk arq (§8.3) — saat worker dibuat
 - [ ] Verifikasi bisnis Meta + pembuatan Meta App (Instagram Login) — **tugas non-kode**
 

@@ -18,14 +18,47 @@ from typing import Any
 
 import httpx
 import psycopg
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from app.core.secrets import get_secret
 
 from .cost_summary import cost_summary
+from .legal import data_deletion_html, privacy_html
 
 app = FastAPI(title="ara api", docs_url=None, redoc_url=None, openapi_url=None)
+
+PUBLIC_PATHS = {"/privacy", "/data-deletion", "/health"}
+INTERNAL_HOSTS = {"localhost", "127.0.0.1", "::1", "api", "testserver"}
+
+
+def is_internal(request: Request) -> bool:
+    """Request dari jaringan privat (bot/worker), bukan dari internet lewat proxy/edge.
+    Di server sendiri Caddy hanya meneruskan path publik; di Railway domain publik langsung ke container,
+    jadi penyaringan ini lapis pengganti Caddy."""
+    if request.headers.get("x-forwarded-for"):
+        return False
+    host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
+    extra = {h.strip() for h in os.environ.get("API_INTERNAL_HOSTS", "").split(",") if h.strip()}
+    return host in INTERNAL_HOSTS | extra or host.endswith(".railway.internal")
+
+
+@app.middleware("http")
+async def public_path_guard(request: Request, call_next):
+    if request.url.path not in PUBLIC_PATHS and not is_internal(request):
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    return await call_next(request)
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy() -> str:
+    return privacy_html()
+
+
+@app.get("/data-deletion", response_class=HTMLResponse)
+def data_deletion(code: str | None = Query(default=None, max_length=64)) -> str:
+    return data_deletion_html(code)
 
 COST_ROLES = {"admin", "approver", "viewer"}
 
