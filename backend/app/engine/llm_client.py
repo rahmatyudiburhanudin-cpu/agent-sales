@@ -1,0 +1,86 @@
+"""Klien cost-gateway untuk worker (§6.2). Semua panggilan LLM lewat sini → reserve → panggil → settle."""
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from app.core.secrets import get_secret
+
+
+class LLMError(RuntimeError):
+    """Gagal permanen untuk langkah ini (output terpotong, ditolak model, konfigurasi)."""
+
+
+class BudgetBlocked(LLMError):
+    """409 BUDGET_EXCEEDED → run BLOCKED_BUDGET, dilanjutkan dari langkah yang sama."""
+
+
+class LLMUnavailable(LLMError):
+    """Gateway/provider sementara tidak tersedia (boleh dicoba ulang nanti)."""
+
+
+@dataclass
+class LLMReply:
+    text: str
+    usage_event_id: int | None
+    cost_usd: str
+
+
+class CostGatewayClient:
+    def __init__(self, base_url: str | None = None, token: str | None = None, *, transport=None):
+        self._c = httpx.Client(base_url=base_url or os.environ.get("COSTGW_URL", "http://localhost:8100"),
+                               headers={"Authorization": f"Bearer {token or get_secret('costgw_service_token')}"},
+                               timeout=200, transport=transport)
+
+    def complete(self, agent_role: str, system: str, user: str, **ids: Any) -> LLMReply:
+        try:
+            r = self._c.post("/v1/llm/complete", json={"agent_role": agent_role, "system": system,
+                                                        "messages": [{"role": "user", "content": user}], **ids})
+        except httpx.HTTPError as e:
+            raise LLMUnavailable(f"cost-gateway tidak bisa dihubungi: {type(e).__name__}") from e
+        if r.status_code == 200:
+            d = r.json()
+            return LLMReply(d["text"], d.get("usage_event_id"), d.get("cost_usd", "0"))
+        try:
+            detail = r.json().get("detail")
+        except ValueError:
+            detail = None
+        err = detail.get("error") if isinstance(detail, dict) else None
+        msg = f"{r.status_code} {err or detail}"
+        if r.status_code == 409 and err == "BUDGET_EXCEEDED":
+            raise BudgetBlocked(msg)
+        if r.status_code in (502, 503, 504) and err != "COST_CONFIG":
+            raise LLMUnavailable(msg)
+        raise LLMError(msg)
+
+
+def parse_json(text: str) -> dict[str, Any]:
+    """Model kadang membungkus JSON dengan ``` atau kalimat; ambil objek {...} pertama yang valid."""
+    t = text.strip()
+    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t)
+    try:
+        v = json.loads(t)
+        if isinstance(v, dict):
+            return v
+    except ValueError:
+        pass
+    start = t.find("{")
+    while start != -1:
+        depth = 0
+        for i in range(start, len(t)):
+            depth += {"{": 1, "}": -1}.get(t[i], 0)
+            if depth == 0:
+                try:
+                    v = json.loads(t[start:i + 1])
+                    if isinstance(v, dict):
+                        return v
+                except ValueError:
+                    break
+                break
+        start = t.find("{", start + 1)
+    raise LLMError("output bukan JSON valid")

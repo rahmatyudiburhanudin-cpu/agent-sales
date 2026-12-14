@@ -9,6 +9,7 @@ WORKDIR /srv
 
 COPY packages/ara_common /srv/packages/ara_common
 COPY backend /srv/backend
+COPY knowledge /srv/knowledge
 RUN pip install /srv/packages/ara_common /srv/backend
 
 WORKDIR /srv/backend

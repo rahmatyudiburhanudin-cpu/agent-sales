@@ -1,0 +1,209 @@
+"""Pipeline konten feed/carousel (ARCHITECTURE.md §4.1) — dijalankan worker sebagai worker_role.
+
+BRIEF → ANALYZING → WRITING → TEXT_QA ─(gagal, maks 2x tulis ulang)→ WRITING … → FAILED
+                                      └─ lolos → AWAITING_APPROVAL (approval PENDING + payload_hash HMAC)
+Setiap langkah berbayar bisa berhenti di BLOCKED_BUDGET (budget habis) dan dilanjutkan dari langkah yang sama
+dengan resume_run(). Approval & aksi keluar tetap wajib manusia (api_role).
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, Protocol
+
+import psycopg
+from ara_common import payload_hash
+
+from app.core.notify import Publisher
+from app.core.secrets import get_secret
+
+from . import prompts
+from .knowledge import build_pack, current_version
+from .llm_client import BudgetBlocked, LLMError, LLMReply, parse_json
+
+MAX_REWRITES = 2
+CAPTION_MAX = 2200            # batas Instagram; prompt meminta ≤ 1.200
+APPROVAL_TTL = timedelta(days=7)  # belum dijadwalkan; konten terjadwal: scheduled_at + 24 jam (§5)
+
+
+class LLM(Protocol):
+    def complete(self, agent_role: str, system: str, user: str, **ids: Any) -> LLMReply: ...
+
+
+@dataclass
+class Ctx:
+    conn: psycopg.Connection
+    llm: LLM
+    publisher: Publisher | None
+    knowledge: str
+    hmac_key: bytes
+
+
+def _brand(conn: psycopg.Connection, brand_id: int) -> tuple[str, str, list[str]]:
+    return conn.execute("SELECT name, voice_profile, banned_claims FROM brands WHERE id = %s", (brand_id,)).fetchone()
+
+
+def _set_status(conn: psycopg.Connection, run_id: int, content_id: int, status: str, **extra: Any) -> None:
+    sets = ", ".join(f"{k} = %({k})s" for k in extra)
+    conn.execute(f"UPDATE pipeline_runs SET status = %(s)s{', ' + sets if sets else ''} WHERE id = %(r)s",
+                 {"s": status, "r": run_id, **extra})
+    conn.execute("UPDATE content_items SET status = %s WHERE id = %s", (status, content_id))
+
+
+def _step(ctx: Ctx, run_id: int, content_id: int, role: str, system: str, user: str) -> dict[str, Any]:
+    sid = ctx.conn.execute(
+        "INSERT INTO run_steps (run_id, agent_role, status, input_json) VALUES (%s, %s, 'running', %s) RETURNING id",
+        (run_id, role, json.dumps({"user": user, "prompt_version": prompts.PROMPT_VERSION}))).fetchone()[0]
+    try:
+        reply = ctx.llm.complete(role, system, user, run_id=run_id, step_id=sid, content_id=content_id)
+        out = parse_json(reply.text)
+    except LLMError as e:
+        ctx.conn.execute("UPDATE run_steps SET status = %s, error = %s, finished_at = now() WHERE id = %s",
+                         ("blocked" if isinstance(e, BudgetBlocked) else "failed", str(e)[:500], sid))
+        raise
+    ctx.conn.execute("UPDATE run_steps SET status = 'done', output_json = %s, finished_at = now() WHERE id = %s",
+                     (json.dumps(out, ensure_ascii=False), sid))
+    return out
+
+
+def _notify(ctx: Ctx, event: dict[str, Any]) -> None:
+    if ctx.publisher is not None:
+        try:
+            ctx.publisher.publish(event)
+        except Exception:  # notifikasi gagal tidak membatalkan run; status tetap tersimpan di DB
+            pass
+
+
+def start_run(conn: psycopg.Connection, brief_id: int, *, fmt: str = "feed") -> tuple[int, int]:
+    """Buat run + content_item untuk brief (status BRIEF)."""
+    with conn.transaction():
+        kv = current_version(conn)
+        cid = conn.execute("INSERT INTO content_items (brief_id, format, knowledge_version, status) "
+                           "VALUES (%s, %s, %s, 'BRIEF') RETURNING id", (brief_id, fmt, kv)).fetchone()[0]
+        rid = conn.execute("INSERT INTO pipeline_runs (kind, ref_id, status, knowledge_version) "
+                           "VALUES ('content', %s, 'BRIEF', %s) RETURNING id", (cid, kv)).fetchone()[0]
+    return rid, cid
+
+
+def _brief_text(conn: psycopg.Connection, brief_id: int) -> tuple[int, str, list[str]]:
+    brand_id, goal, audience, notes, images = conn.execute(
+        "SELECT brand_id, goal, audience, notes, image_keys FROM briefs WHERE id = %s", (brief_id,)).fetchone()
+    text = f"Tujuan: {goal}\nAudiens: {audience or '-'}\nCatatan: {notes or '-'}\nJumlah foto lampiran: {len(images)}"
+    return brand_id, text, list(images)
+
+
+def resume_run(ctx: Ctx, run_id: int) -> str:
+    """Jalankan/lanjutkan run sampai AWAITING_APPROVAL, FAILED, atau BLOCKED_BUDGET. Kembalikan status akhir."""
+    conn = ctx.conn
+    status, cid, blocked_step = conn.execute(
+        "SELECT status, ref_id, blocked_step FROM pipeline_runs WHERE id = %s AND kind = 'content'",
+        (run_id,)).fetchone()
+    brief_id, fmt = conn.execute("SELECT brief_id, format FROM content_items WHERE id = %s", (cid,)).fetchone()
+    brand_id, brief, images = _brief_text(conn, brief_id)
+    name, voice, banned = _brand(conn, brand_id)
+    sys_ = {k: prompts.system(t, brand=name, voice=voice, banned=banned, knowledge=ctx.knowledge)
+            for k, t in (("analis", prompts.ANALIS), ("penulis", prompts.PENULIS), ("qa", prompts.QA))}
+    step = blocked_step if status == "BLOCKED_BUDGET" else status
+    if step in ("AWAITING_APPROVAL", "FAILED", "PUBLISHED", "REJECTED"):
+        return step
+
+    def prev(role: str) -> dict | None:
+        row = conn.execute("SELECT output_json FROM run_steps WHERE run_id = %s AND agent_role = %s AND "
+                           "status = 'done' ORDER BY id DESC LIMIT 1", (run_id, role)).fetchone()
+        return row[0] if row else None
+
+    try:
+        analysis = prev("analis")
+        if analysis is None or step in ("BRIEF", "ANALYZING"):
+            _set_status(conn, run_id, cid, "ANALYZING", blocked_step=None)
+            analysis = _step(ctx, run_id, cid, "analis", sys_["analis"], f"BRIEF:\n{brief}")
+
+        rewrites = conn.execute("SELECT count(*) FROM run_steps WHERE run_id = %s AND agent_role = 'penulis' "
+                                "AND status = 'done'", (run_id,)).fetchone()[0]
+        draft = prev("penulis") if step == "TEXT_QA" else None
+        issues: list[str] = (prev("qa") or {}).get("issues", []) if rewrites else []
+        while True:
+            if draft is None:
+                if rewrites > MAX_REWRITES:
+                    break
+                _set_status(conn, run_id, cid, "WRITING", blocked_step=None)
+                user = f"BRIEF:\n{brief}\n\nHASIL ANALIS:\n{json.dumps(analysis, ensure_ascii=False)}"
+                if issues:
+                    user += "\n\nPERBAIKI MASALAH QA BERIKUT:\n- " + "\n- ".join(issues)
+                draft = _step(ctx, run_id, cid, "penulis", sys_["penulis"], user)
+                rewrites += 1
+            caption = str(draft.get("caption", "")).strip()
+            tags = [str(h).strip() for h in draft.get("hashtags", []) if str(h).strip().startswith("#")][:30]
+            local = _local_checks(caption, tags, banned)
+            _set_status(conn, run_id, cid, "TEXT_QA", blocked_step=None)
+            verdict = _step(ctx, run_id, cid, "qa", sys_["qa"],
+                            f"BRIEF:\n{brief}\n\nCAPTION:\n{caption}\n\nHASHTAG: {' '.join(tags)}")
+            issues = [str(i) for i in verdict.get("issues", [])] + local
+            if verdict.get("pass") is True and not local:
+                return _await_approval(ctx, run_id, cid, fmt, caption, tags, images)
+            draft = None
+            if rewrites > MAX_REWRITES:
+                break
+        _set_status(conn, run_id, cid, "FAILED", finished_at=_now(conn))
+        _notify(ctx, {"kind": "content_failed", "audience": "admin", "run_id": run_id, "content_id": cid,
+                      "reason": "QA gagal setelah 2x tulis ulang", "issues": issues[:5]})
+        return "FAILED"
+    except BudgetBlocked:
+        current = conn.execute("SELECT status FROM pipeline_runs WHERE id = %s", (run_id,)).fetchone()[0]
+        _set_status(conn, run_id, cid, "BLOCKED_BUDGET", blocked_step=current, blocked_at=_now(conn))
+        _notify(ctx, {"kind": "content_blocked", "audience": "admin", "run_id": run_id, "content_id": cid,
+                      "step": current})
+        return "BLOCKED_BUDGET"
+    except LLMError as e:
+        _set_status(conn, run_id, cid, "FAILED", finished_at=_now(conn))
+        _notify(ctx, {"kind": "content_failed", "audience": "admin", "run_id": run_id, "content_id": cid,
+                      "reason": str(e)[:200], "issues": []})
+        return "FAILED"
+
+
+def _now(conn: psycopg.Connection):
+    return conn.execute("SELECT now()").fetchone()[0]
+
+
+def _local_checks(caption: str, tags: list[str], banned: list[str]) -> list[str]:
+    """Pengaman deterministik di samping QA LLM."""
+    issues = []
+    if not caption:
+        issues.append("caption kosong")
+    if len(caption) + sum(len(t) + 1 for t in tags) > CAPTION_MAX:
+        issues.append(f"caption + hashtag melebihi {CAPTION_MAX} karakter")
+    low = caption.lower()
+    issues += [f"mengandung klaim terlarang: {b}" for b in banned if b and b.lower() in low]
+    return issues
+
+
+def _await_approval(ctx: Ctx, run_id: int, cid: int, fmt: str, caption: str, tags: list[str],
+                    images: list[str]) -> str:
+    conn = ctx.conn
+    ig = conn.execute("SELECT a.ig_user_id FROM ig_accounts a JOIN briefs b ON b.brand_id = a.brand_id "
+                      "JOIN content_items c ON c.brief_id = b.id WHERE c.id = %s AND a.active ORDER BY a.id LIMIT 1",
+                      (cid,)).fetchone()
+    payload = {"action": "publish_post", "ig_account_id": ig[0] if ig else None, "format": fmt,
+               "text": caption + ("\n\n" + " ".join(tags) if tags else ""), "asset_keys": images, "target": None}
+    with conn.transaction():
+        conn.execute("UPDATE content_items SET caption = %s, hashtags = %s, asset_keys = %s WHERE id = %s",
+                     (caption, tags, images, cid))
+        kv = conn.execute("SELECT knowledge_version FROM content_items WHERE id = %s", (cid,)).fetchone()[0]
+        aid = conn.execute(
+            "INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, knowledge_version, status, "
+            "expires_at) VALUES ('content', %s, %s, %s, %s, 'PENDING', now() + %s) RETURNING id",
+            (cid, json.dumps(payload, ensure_ascii=False), payload_hash(payload, ctx.hmac_key), kv,
+             APPROVAL_TTL)).fetchone()[0]
+        _set_status(conn, run_id, cid, "AWAITING_APPROVAL")
+    _notify(ctx, {"kind": "approval_request", "audience": "approver", "approval_id": aid, "subject_type": "content",
+                  "content_id": cid})
+    return "AWAITING_APPROVAL"
+
+
+def make_ctx(conn: psycopg.Connection, llm: LLM, publisher: Publisher | None, *,
+             knowledge: str | None = None, hmac_key: bytes | None = None) -> Ctx:
+    key = hmac_key or get_secret("payload_hmac_key").encode()
+    return Ctx(conn, llm, publisher, knowledge if knowledge is not None else build_pack(), key)
+
+
