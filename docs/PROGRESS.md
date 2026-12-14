@@ -91,7 +91,8 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [ ] ig-gateway HTTP internal: endpoint read (insight, komentar, DM, status, kuota) + write (publish/kirim write-ahead) — Fase 1–2
 - [ ] Cron refresh harian di dalam ig-gateway + alert H-14/H-3 ke stream `notifications`
 - [x] Bot Telegram dasar + `/cost` (§3, §7): `app/telegram_bot/` (python-telegram-bot, polling, chat pribadi saja, tanpa akses DB) → `app/api/main.py` endpoint internal `/internal/telegram/me|cost` (Bearer `api_service_token`, identitas dari `from_user.id` dicocokkan ke `users.telegram_user_id` aktif; tidak terdaftar → 403 + `audit_log telegram_denied`). `app/api/cost_summary.py`: budget periode, biaya hari ini/bulan ini per layanan & agent (Asia/Jakarta). CLI `python -m app.api.users add|list|set-telegram|deactivate` (password scrypt, tampil sekali). Tes `test_api_telegram.py` (9)
-- [ ] Jalankan bot live: simpan `infra/secrets/telegram_bot_token`, daftarkan admin, jalankan api + bot (lokal ke Postgres Railway atau service Railway setelah Hobby)
+- [x] Bot live di Railway (2026-12-14): service `api` dibuat lewat Railway CLI + GraphQL (`serviceInstanceUpdate`). **Pengecualian khusus staging:** batas trial Railway → api dan bot berjalan dalam SATU service (`bash -c 'uvicorn … & python -m app.telegram_bot.main & wait -n; exit 1'`, `API_URL=http://127.0.0.1:8000`). Kode tetap terpisah; di server sendiri tetap 2 container (§7). Admin #1 terdaftar via `railway ssh --service api -- python -m app.api.users add …`
+- [ ] Pisahkan telegram-bot menjadi service sendiri setelah upgrade Hobby (token bot hanya di service bot)
 - [ ] Bot membaca stream `notifications` (alert budget 80%/100%, kurs basi, token IG) (§6.3)
 - [ ] Tes perilaku debounce ZSET (§4.2)
 - [ ] Halaman statis `/privacy` dan `/data-deletion` (§5.2)

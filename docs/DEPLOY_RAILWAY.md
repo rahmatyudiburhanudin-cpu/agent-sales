@@ -79,6 +79,15 @@ Di device lain, buat ulang ketiga file `.env` dengan format template di bagian p
    Uji verifikasi: `/webhooks/meta?hub.mode=subscribe&hub.verify_token=<META_VERIFY_TOKEN>&hub.challenge=12345` → `12345` (token salah → 403).
    Bila Railway menolak dengan "Free plan resource provision limit exceeded": upgrade ke Hobby.
 
+## Langkah 4b — Service `api` (+ bot Telegram, khusus staging)
+Dibuat lewat CLI (`railway add --service api`, lalu `railway service source connect --repo MattYudha/AGENT-SALES --branch main --service api`).
+- Dockerfile Path `/backend/Dockerfile` (variable `RAILWAY_DOCKERFILE_PATH=backend/Dockerfile`), Healthcheck `/health`, tanpa domain publik.
+- Start command (api + bot satu service karena batas trial; pisahkan setelah Hobby):
+  `bash -c 'uvicorn app.api.main:app --host 0.0.0.0 --port 8000 & python -m app.telegram_bot.main & wait -n; exit 1'`
+- Variables: `PORT=8000`, `API_DATABASE_URL=postgresql://app_api:${{shared.DB_PASSWORD_APP_API}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}`, `API_SERVICE_TOKEN`, `TELEGRAM_BOT_TOKEN`, `API_URL=http://127.0.0.1:8000`.
+- Daftarkan admin: `railway ssh --service api -- python -m app.api.users add --name … --email … --role admin --telegram-id <ID dari @userinfobot>`.
+- Bot hanya boleh jalan di SATU tempat. Error `Conflict: terminated by other getUpdates request` = ada instance lain (mis. di laptop) yang masih polling.
+
 ## Langkah 5 — Isi konfigurasi biaya (sekali)
 1. Klik service **Postgres** → tab **Data** → **Query** (atau di laptop: `railway connect Postgres`).
 2. Salin seluruh isi `deploy/railway/seed_staging.sql`, jalankan.
