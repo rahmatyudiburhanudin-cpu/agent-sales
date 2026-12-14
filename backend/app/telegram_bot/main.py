@@ -159,7 +159,8 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
             import redis.asyncio as aioredis
 
             from .notifications import run_forever
-            r = aioredis.Redis.from_url(redis_url)
+            # socket_timeout > block XREADGROUP (5 dtk); default redis-py 8 ~5 dtk → TimeoutError terus
+            r = aioredis.Redis.from_url(redis_url, socket_timeout=30, socket_connect_timeout=10)
 
             async def send(chat_id: int, text: str) -> None:
                 await app.bot.send_message(chat_id, text)

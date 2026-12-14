@@ -155,6 +155,7 @@ Simpan sebagai file di `infra/secrets/` (satu nilai per file, tanpa newline). Li
 | `kenari_api_key` | tes live kenari (`ARA_LIVE_KENARI=1`, model via `ARA_KENARI_MODEL`) |
 
 ### Catatan teknis penting
+- **redis-py 8 (asyncio):** batas baca default ±5 detik → `XREADGROUP block=5000` selalu `TimeoutError`. Klien pembaca stream wajib `socket_timeout` > durasi block (bot: 30 dtk).
 - **Windows + pytest:** `pg_ctl start` wajib memakai stdin/stdout/stderr `DEVNULL` (sudah di `conftest.py`). Dengan `capture_output`, pytest macet karena postmaster mewarisi pipe.
 - **anthropic SDK 2.x** memakai `httpx2` (bukan `httpx`) — import `httpx2 as httpx` di tes.
 - Fungsi trigger **bukan** `SECURITY DEFINER`, supaya `current_user` = role pemanggil.
