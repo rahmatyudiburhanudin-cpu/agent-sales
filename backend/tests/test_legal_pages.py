@@ -33,9 +33,23 @@ def test_privacy_page_has_required_sections(api):
     assert "DeepSeek" in t and "tidak pernah menerima data Anda" in t
 
 
-def test_missing_contact_email_is_visible(monkeypatch):
-    monkeypatch.delenv("PRIVACY_CONTACT_EMAIL", raising=False)
+def test_default_company_contact(monkeypatch):
+    for k in ("PRIVACY_CONTACT_EMAIL", "LEGAL_ENTITY_NAME", "CONTACT_PHONE", "CONTACT_ADDRESS"):
+        monkeypatch.delenv(k, raising=False)
+    t = TestClient(api_main.app).get("/privacy").text
+    for must in ["PT Aratech Nusantara Indonesia", "office@aratechnology.id", "(021) 75999999",
+                 "The Plaza Office Tower 41st Floor", "10350"]:
+        assert must in t, must
+    monkeypatch.setenv("PRIVACY_CONTACT_EMAIL", "")
     assert "(email kontak belum diisi)" in TestClient(api_main.app).get("/privacy").text
+
+
+def test_oauth_redirect_page_only_shows_code(api):
+    r = api.get("/oauth/ig", params={"code": "AQB<x>123#_", "state": "s"}, headers=PUBLIC)
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    assert "AQB&lt;x&gt;123" in r.text and "#_" not in r.text and "<x>" not in r.text
+    err = api.get("/oauth/ig", params={"error_description": "User denied"}, headers=PUBLIC).text
+    assert "gagal" in err and "User denied" in err
 
 
 def test_data_deletion_page_and_status_code(api):

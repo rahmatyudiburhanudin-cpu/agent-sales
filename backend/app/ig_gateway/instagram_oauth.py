@@ -5,6 +5,7 @@ API dan nama scope di dokumentasi saat app dibuat; konstanta di bawah sengaja di
 """
 from __future__ import annotations
 
+import os
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -23,7 +24,8 @@ SCOPES = (
     "instagram_business_manage_messages",
     "instagram_business_manage_insights",
 )
-REDIRECT_URI = "https://agentsales.aratechnology.id/oauth/ig"
+# Staging Railway: IG_REDIRECT_URI=https://<domain api>/oauth/ig (harus sama persis dengan di Meta App)
+REDIRECT_URI = os.environ.get("IG_REDIRECT_URI", "https://agentsales.aratechnology.id/oauth/ig")
 
 
 class OAuthError(RuntimeError):

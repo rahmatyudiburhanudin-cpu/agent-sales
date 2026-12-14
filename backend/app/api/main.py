@@ -25,11 +25,11 @@ from pydantic import BaseModel
 from app.core.secrets import get_secret
 
 from .cost_summary import cost_summary
-from .legal import data_deletion_html, privacy_html
+from .legal import data_deletion_html, oauth_code_html, privacy_html
 
 app = FastAPI(title="ara api", docs_url=None, redoc_url=None, openapi_url=None)
 
-PUBLIC_PATHS = {"/privacy", "/data-deletion", "/health"}
+PUBLIC_PATHS = {"/privacy", "/data-deletion", "/oauth/ig", "/health"}
 INTERNAL_HOSTS = {"localhost", "127.0.0.1", "::1", "api", "testserver"}
 
 
@@ -54,6 +54,14 @@ async def public_path_guard(request: Request, call_next):
 @app.get("/privacy", response_class=HTMLResponse)
 def privacy() -> str:
     return privacy_html()
+
+
+@app.get("/oauth/ig", response_class=HTMLResponse)
+def oauth_ig(code: str | None = Query(default=None, max_length=2048),
+             error_description: str | None = Query(default=None, max_length=500)) -> HTMLResponse:
+    return HTMLResponse(oauth_code_html(code, error_description),
+                        headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex",
+                                 "Referrer-Policy": "no-referrer"})
 
 
 @app.get("/data-deletion", response_class=HTMLResponse)

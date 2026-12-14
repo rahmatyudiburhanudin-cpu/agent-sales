@@ -3,8 +3,7 @@
 Isi wajib kebijakan privasi: data yang disimpan, tujuan, pemroses pihak ketiga + transfer ke luar negeri,
 masa retensi, cara meminta penghapusan (relevan UU PDP).
 Nilai yang bisa berubah diambil dari env:
-    LEGAL_ENTITY_NAME   (default "ARA Technology")
-    PRIVACY_CONTACT_EMAIL (WAJIB diisi sebelum didaftarkan ke Meta)
+    LEGAL_ENTITY_NAME, PRIVACY_CONTACT_EMAIL, CONTACT_PHONE, CONTACT_ADDRESS (default = data PT di bawah)
     HOSTING_LOCATION    (default "Singapura dan Amerika Serikat (Railway)")
     PRIVACY_UPDATED     (default tanggal di bawah)
 Angka retensi = usulan §5.2, final menunggu keputusan manajemen.
@@ -23,10 +22,19 @@ table{border-collapse:collapse;width:100%}td,th{border:1px solid #d0d7de;padding
 vertical-align:top}th{background:#f6f8fa}.muted{color:#656d76;font-size:.9em}code{background:#f6f8fa;padding:1px 4px}"""
 
 
+DEFAULT_ENTITY = "PT Aratech Nusantara Indonesia (ARA Technology)"
+DEFAULT_EMAIL = "office@aratechnology.id"
+DEFAULT_PHONE = "(021) 75999999"
+DEFAULT_ADDRESS = ("The Plaza Office Tower 41st Floor, Jl. M.H. Thamrin Kav. 28-30, "
+                   "DKI Jakarta 10350, Indonesia")
+
+
 def _cfg() -> dict[str, str]:
-    email = os.environ.get("PRIVACY_CONTACT_EMAIL", "").strip()
+    email = os.environ.get("PRIVACY_CONTACT_EMAIL", DEFAULT_EMAIL).strip()
     return {
-        "entity": html.escape(os.environ.get("LEGAL_ENTITY_NAME", "ARA Technology")),
+        "entity": html.escape(os.environ.get("LEGAL_ENTITY_NAME", DEFAULT_ENTITY)),
+        "phone": html.escape(os.environ.get("CONTACT_PHONE", DEFAULT_PHONE)),
+        "address": html.escape(os.environ.get("CONTACT_ADDRESS", DEFAULT_ADDRESS)),
         "email": html.escape(email) if email else "(email kontak belum diisi)",
         "mailto": html.escape(email),
         "hosting": html.escape(os.environ.get("HOSTING_LOCATION", "Singapura dan Amerika Serikat (Railway)")),
@@ -102,7 +110,10 @@ dianonimkan dari sistem kami. Lihat juga <a href="/data-deletion">instruksi peng
 tindakan penting tercatat di log audit tanpa isi pesan.</p>
 
 <h2>7. Kontak</h2>
-<p>Pertanyaan tentang kebijakan ini: {contact}.</p>
+<p>Pertanyaan tentang kebijakan ini:<br>
+<strong>{c['entity']}</strong><br>
+{c['address']}<br>
+Email: {contact} · Telepon: {c['phone']}</p>
 
 <hr><p class="muted"><strong>English summary.</strong> {c['entity']} stores Instagram usernames/IDs and the content
 of DMs and comments sent to our official account, solely to answer enquiries and follow up with prospective
@@ -146,3 +157,17 @@ dan data terkait dihapus. Status permintaan dapat dicek melalui tautan yang dibe
 email {contact} with your Instagram username. We anonymise all related messages, comments and records within 14
 business days. See our <a href="/privacy">privacy policy</a>.</p>
 """)
+
+
+def oauth_code_html(code: str | None, error: str | None) -> str:
+    """Halaman redirect OAuth Instagram: HANYA menampilkan code untuk disalin ke CLI ig-gateway.
+    Code tidak ditukar di sini (api tidak memegang app secret maupun token IG)."""
+    if error or not code:
+        body = f"<h1>Login Instagram gagal</h1><p>{html.escape(error or 'code tidak ada')}</p>"
+    else:
+        c = html.escape(code.strip().removesuffix("#_"))
+        body = ("<h1>Login Instagram berhasil</h1><p>Salin code berikut ke terminal admin "
+                "(<code>python -m app.ig_gateway.oauth_cli finish --code ...</code>). "
+                "Code hanya berlaku beberapa menit dan sekali pakai.</p>"
+                f'<p><textarea readonly rows="4" style="width:100%;font-family:monospace">{c}</textarea></p>')
+    return _page("OAuth Instagram", body)

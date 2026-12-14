@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **155 lolos** (10 `ara_common` + 145 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **157 lolos** (10 `ara_common` + 147 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -56,7 +56,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] `main.py`: FastAPI internal `GET /health`, `POST /v1/llm/complete` (Bearer token service), pemetaan error → HTTP
 - [x] Tes: reserve/settle, prioritas, **2 reservasi paralel → tepat 1 lolos**, pergantian bulan, HTTP, bootstrap
 - [x] Uji live via kenari (`qwen4-35b-a3b-uncensored`, data dummy): reserve → panggil → settle → ledger berhasil
-- [x] Cron di dalam cost-gateway (§6.2) `app/cost_gateway/cron.py`, thread latar tiap 60 dtk bila `COSTGW_CRON=1`, tiap job `pg_try_advisory_lock`: **sweeper** reservasi LLM kedaluwarsa → settle sebesar estimasi (expired/UNKNOWN, `stop_reason=expired_estimate`); **kurs harian** → `fx_rates` (sumber **ECB via Frankfurter**, karena JISDOR tidak punya API resmi — *menyimpang dari §6.8, perlu persetujuan*; source dicatat); **kurs basi > 3 hari** → notifikasi (maks 1x/hari); **ringkasan mingguan** Senin 08:00 WIB → notifikasi admin. Dedupe lintas restart: tabel baru `cron_runs` (migrasi 0004). Tes `test_cost_gateway_cron.py` (6)
+- [x] Cron di dalam cost-gateway (§6.2) `app/cost_gateway/cron.py`, thread latar tiap 60 dtk bila `COSTGW_CRON=1`, tiap job `pg_try_advisory_lock`: **sweeper** reservasi LLM kedaluwarsa → settle sebesar estimasi (expired/UNKNOWN, `stop_reason=expired_estimate`); **kurs harian** → `fx_rates` (sumber **ECB via Frankfurter** — **disetujui user 2026-12-14** sebagai pengganti JISDOR yang tidak punya API resmi; source dicatat); **kurs basi > 3 hari** → notifikasi (maks 1x/hari); **ringkasan mingguan** Senin 08:00 WIB → notifikasi admin. Dedupe lintas restart: tabel baru `cron_runs` (migrasi 0004). Tes `test_cost_gateway_cron.py` (6)
 - [ ] Cron cost-gateway lanjutan: cek saldo provider (Anthropic tanpa API saldo → dari `credit_topups` − pemakaian), rekonsiliasi malam
 - [~] Endpoint admin internal (§6.2): ubah limit budget ✅ (`/v1/admin/budget-limit`); `price_rates`, `fx_markup`, adjustment rekonsiliasi belum
 - [x] Alert estimasi meleset > 3x / < 1/3 (§6.3) `check_estimate` di `alerts.py`, maks 1x/hari/agent. **Catatan desain:** yang dibandingkan token INPUT (aktual vs `est_input_tokens`), bukan biaya — estimasi biaya memakai `max_tokens` untuk output sehingga rasio biaya hampir selalu < 1/3 (spam), dan salah unit `price_rates` tidak terlihat dari rasio biaya karena tarifnya sama. Tes +1
@@ -102,6 +102,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] Bot membaca stream `notifications` (consumer group, at-least-once) (§6.3)
 - [x] Tes perilaku debounce ZSET (§4.2): `app/engine/debounce.py` (`touch` = ZADD menimpa skor → timer di-reset; `pop_due` = Lua ZRANGEBYSCORE+ZREM atomik). `test_debounce.py`: rentetan pesan → 1 run, reset timer, batas per tick, pesan setelah pop → window baru; **konkurensi 8 scheduler × 500 lead terhadap Redis sungguhan → tiap lead tepat sekali** (jalankan dengan `ARA_TEST_REDIS_URL`)
 - [x] Halaman `/privacy` dan `/data-deletion` (§5.2) di api (`app/api/legal.py`): data yang disimpan, tujuan, pemroses + transfer luar negeri (Anthropic AS; DeepSeek tanpa data customer), retensi (usulan §5.2, **final menunggu manajemen**), cara hapus (DM "hapus data saya"/email), ringkasan English. Env `PRIVACY_CONTACT_EMAIL` (**wajib diisi sebelum didaftarkan ke Meta**), `LEGAL_ENTITY_NAME`, `HOSTING_LOCATION`. Callback Meta `POST /webhooks/meta/data-deletion` di **webhook-receiver** (butuh app secret): verifikasi `signed_request`, XADD `meta_events` kind=data_deletion, balas `{url, confirmation_code}`. Penyaring path publik di api: dari internet hanya `/privacy`, `/data-deletion`, `/health` (pengganti Caddy di Railway). Tes `test_legal_pages.py` (10)
+- [x] Halaman `/oauth/ig` (api, publik): hanya menampilkan code untuk disalin ke `oauth_cli finish` (no-store, noindex); `IG_REDIRECT_URI` bisa diset per lingkungan. Data PT (PT Aratech Nusantara Indonesia, office@aratechnology.id, alamat, telepon) jadi default halaman privacy
 - [ ] Worker memproses event `data_deletion` (cabut token IG + `lead forget`) — saat worker dibuat
 - [ ] Serializer JSON untuk arq (§8.3) — saat worker dibuat
 - [ ] Verifikasi bisnis Meta + pembuatan Meta App (Instagram Login) — **tugas non-kode**
