@@ -67,13 +67,17 @@ Di device lain, buat ulang ketiga file `.env` dengan format template di bagian p
 
 ## Langkah 4 — Service `webhook-receiver`
 1. **+ Create** → **GitHub Repo** → repo yang sama → ganti nama menjadi **`webhook-receiver`**.
-2. **Settings → Build**: Builder **Dockerfile**, Dockerfile Path `backend/Dockerfile`, Watch Paths `/backend/app/webhook_receiver/**`, `/backend/app/core/**`.
+2. **Settings → Build**: Builder **Dockerfile**, Dockerfile Path `backend/Dockerfile`, Watch Paths `/backend/**` (satu pola per baris; jangan menulis beberapa pola dalam satu baris).
+   Region (Settings → Scale): **Southeast Asia (Singapore)**. Railway kadang memilih US West sebagai default.
 3. **Settings → Deploy**: Custom Start Command
    `uvicorn app.webhook_receiver.main:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips=*`,
    Healthcheck Path `/health`. **Tanpa** pre-deploy command.
 4. **Settings → Networking → Generate Domain** (port **8080**). Kamu akan dapat `xxx.up.railway.app`.
 5. **Variables** → **Raw Editor** → tempel isi `infra/secrets/railway/3-webhook-receiver.env` → **Update Variables**.
 6. Deploy, lalu cek di browser: `https://<domain>.up.railway.app/health` → `{"status":"ok"}`.
+   Membuka `/` saja memang `{"detail":"Not Found"}` (tidak ada halaman utama, disengaja).
+   Uji verifikasi: `/webhooks/meta?hub.mode=subscribe&hub.verify_token=<META_VERIFY_TOKEN>&hub.challenge=12345` → `12345` (token salah → 403).
+   Bila Railway menolak dengan "Free plan resource provision limit exceeded": upgrade ke Hobby.
 
 ## Langkah 5 — Isi konfigurasi biaya (sekali)
 1. Klik service **Postgres** → tab **Data** → **Query** (atau di laptop: `railway connect Postgres`).
