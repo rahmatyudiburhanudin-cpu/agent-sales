@@ -48,6 +48,10 @@ def format_notification(ev: dict[str, Any]) -> str | None:
         why = "dicabut" if ev.get("revoked") else "sudah kedaluwarsa"
         return (f"⛔ Token Instagram @{ev['username']} {why}. Posting & balasan DM/komentar BERHENTI.\n"
                 "Hubungkan ulang akun: python -m app.ig_gateway.oauth_cli start")
+    if ev.get("kind") == "estimate_miss":
+        return (f"⚠️ Estimasi token agent {ev['agent']} meleset {ev['ratio']}x "
+                f"(estimasi {ev['est_input_tokens']}, aktual {ev['actual_input_tokens']} token input, {ev['model']}).\n"
+                "Cek agents.chars_per_token atau prompt yang berubah. Budget tetap aman (dicatat biaya aktual).")
     if ev.get("kind") == "fx_stale":
         last = ev.get("last_date") or "belum pernah"
         return (f"⚠️ Kurs USD→IDR basi (terakhir: {last}).\nJob kurs harian gagal. Setelah 5 hari tanpa kurs, "

@@ -26,7 +26,7 @@ from app.core.secrets import get_secret
 
 from . import budget
 from .admin import InvalidBudget, set_budget_limit
-from .alerts import check_budget_alerts
+from .alerts import check_budget_alerts, check_estimate
 from .llm import AgentConfig, ModelRefused, OutputTruncated, ProviderBalanceExhausted, call_claude
 from .llm_openai import call_openai_compatible
 from .money import StaleFxError
@@ -53,12 +53,14 @@ def get_publisher() -> Publisher | None:
     return _publisher
 
 
-def _alerts(conn: psycopg.Connection, blocked_scope: str | None = None) -> None:
+def _alerts(conn: psycopg.Connection, blocked_scope: str | None = None, usage_event_id: int | None = None) -> None:
     pub = get_publisher()
     if pub is None:
         return
     try:
         check_budget_alerts(conn, pub, blocked_scope=blocked_scope)
+        if usage_event_id is not None:
+            check_estimate(conn, pub, usage_event_id)
     except Exception as e:  # alert tidak boleh menggagalkan jawaban LLM; dicoba lagi di panggilan berikutnya
         log.warning("alert budget gagal: %s", type(e).__name__)
 
@@ -162,6 +164,6 @@ def complete(req: CompleteRequest) -> dict[str, Any]:
             raise HTTPException(422, {"error": "OUTPUT_TRUNCATED", "detail": str(e)})
         except ModelRefused as e:
             raise HTTPException(422, {"error": "MODEL_REFUSED", "detail": str(e)})
-        _alerts(conn)
+        _alerts(conn, usage_event_id=out.usage_event_id)
     return {"text": out.text, "stop_reason": out.stop_reason, "usage": out.usage,
             "cost_usd": str(out.cost_usd), "usage_event_id": out.usage_event_id}

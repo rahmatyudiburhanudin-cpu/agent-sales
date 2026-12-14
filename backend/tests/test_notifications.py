@@ -157,3 +157,30 @@ def test_recipients_from_users_table(db, as_role, pg_cluster, monkeypatch):
                    headers=h).json() == {"chat_ids": [1, 2]}
     assert api.get("/internal/telegram/recipients", params={"audience": "x"}, headers=h).status_code == 422
     assert api.get("/internal/telegram/recipients", params={"audience": "admin"}).status_code == 401
+
+
+# ------------------------------------------------------------------ alert estimasi meleset (§6.3)
+from datetime import timedelta  # noqa: E402
+from decimal import Decimal  # noqa: E402
+
+from app.cost_gateway import budget  # noqa: E402
+from app.cost_gateway.alerts import check_estimate  # noqa: E402
+
+
+def _call(conn, est_in, actual_in, agent="penulis"):
+    r = budget.reserve(conn, service="deepseek", model="m", priority="P1", est_cost_usd=Decimal("0.001"),
+                       fx_rate=Decimal(18000), expires_in=timedelta(minutes=10), agent=agent,
+                       est_input_tokens=est_in)
+    return budget.settle(conn, r.id, actual_cost_usd=Decimal("0.001"), usage={"input_tokens": actual_in})
+
+
+def test_estimate_miss_alert(db, as_role):
+    _budgets(db, total=(10**6, 0), deepseek=(10**6, 0))
+    conn = as_role("app_costgw")
+    pub = ListPublisher()
+    assert check_estimate(conn, pub, _call(conn, 100, 250)) is None          # 2.5x masih wajar
+    ev = check_estimate(conn, pub, _call(conn, 100, 400))                    # 4x → alert
+    assert ev["ratio"] == 4.0 and ev["agent"] == "penulis"
+    assert check_estimate(conn, pub, _call(conn, 100, 10)) is None           # 0.1x, agent sama hari ini → tidak dobel
+    assert check_estimate(conn, pub, _call(conn, 100, 10, agent="qa"))["ratio"] == 0.1
+    assert len(pub.events) == 2 and "meleset 4.0x" in format_notification(pub.events[0])

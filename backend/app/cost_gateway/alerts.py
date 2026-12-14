@@ -46,3 +46,36 @@ def check_budget_alerts(conn: psycopg.Connection, publisher: Publisher, *, block
 def _event(scope: str, period: str, threshold: int, limit_idr: int, used_idr: int, blocked: bool) -> dict:
     return {"kind": "budget_alert", "audience": "admin", "scope": scope, "period": period,
             "threshold": threshold, "limit_idr": limit_idr, "used_idr": used_idr, "blocked": blocked}
+
+
+EST_RATIO_MAX = 3.0
+
+
+def check_estimate(conn: psycopg.Connection, publisher: Publisher, usage_event_id: int) -> dict | None:
+    """Alert estimasi meleset (§6.3): rasio token input aktual/estimasi > 3x atau < 1/3.
+
+    Yang dibandingkan token INPUT, bukan biaya: estimasi biaya memakai max_tokens untuk output (batas atas),
+    jadi rasio biaya hampir selalu < 1/3 dan akan spam. Salah unit price_rates juga tidak terlihat dari rasio
+    biaya (estimasi & aktual memakai tarif yang sama). Yang tertangkap: chars_per_token salah / prompt berubah.
+    Maks. sekali per hari per agent (tabel cron_runs).
+    """
+    row = conn.execute(
+        "SELECT e.input_tokens, r.est_input_tokens, coalesce(r.agent, '-'), r.model FROM usage_events e "
+        "JOIN budget_reservations r ON r.id = e.reservation_id WHERE e.id = %s", (usage_event_id,)).fetchone()
+    if row is None or not row[0] or not row[1]:
+        return None
+    actual, est, agent, model = row
+    ratio = actual / est
+    if 1 / EST_RATIO_MAX <= ratio <= EST_RATIO_MAX:
+        return None
+    ev = {"kind": "estimate_miss", "audience": "admin", "agent": agent, "model": model,
+          "est_input_tokens": est, "actual_input_tokens": actual, "ratio": round(ratio, 2)}
+    with conn.transaction():
+        claimed = conn.execute(
+            "INSERT INTO cron_runs (job, run_key) VALUES ('estimate_miss', %s || ':' || "
+            "to_char(now() AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD')) ON CONFLICT DO NOTHING RETURNING 1",
+            (agent,)).fetchone()
+        if claimed is None:
+            return None
+        publisher.publish(ev)
+    return ev
