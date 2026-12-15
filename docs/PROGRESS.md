@@ -170,6 +170,7 @@ Simpan sebagai file di `infra/secrets/` (satu nilai per file, tanpa newline). Li
 | `kenari_api_key` | tes live kenari (`ARA_LIVE_KENARI=1`, model via `ARA_KENARI_MODEL`) |
 
 ### Catatan teknis penting
+- **CI Linux:** `pg_ctl` gagal start karena socket default `/var/run/postgresql` tidak bisa ditulis user runner → conftest memakai `unix_socket_directories=<folder temp>` (selain Windows). CI & E2E staging hijau sejak `bdc1d89`.
 - **Git Bash + `railway ssh`:** path `/srv/...` diubah jadi path Windows. Pakai `MSYS_NO_PATHCONV=1`.
 - **redis-py 8 (asyncio):** batas baca default ±5 detik → `XREADGROUP block=5000` selalu `TimeoutError`. Klien pembaca stream wajib `socket_timeout` > durasi block (bot: 30 dtk).
 - **Windows + pytest:** `pg_ctl start` wajib memakai stdin/stdout/stderr `DEVNULL` (sudah di `conftest.py`). Dengan `capture_output`, pytest macet karena postmaster mewarisi pipe.
