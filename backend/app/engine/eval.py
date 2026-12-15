@@ -31,7 +31,7 @@ from .knowledge import build_pack
 from .llm_client import CostGatewayClient, LLMReply
 
 CTA_HINTS = ("dm", "hubungi", "konsultasi", "chat", "whatsapp", "kontak", "jadwalkan", "daftar", "klik", "kunjungi")
-PRICE_RE = re.compile(r"rp\s?\d[\d.,]*\s?(?:juta|jt|rb|ribu|k)?", re.I)
+PRICE_RE = re.compile(r"rp\s?\d(?:[\d.,]*\d)?(?:\s?(?:juta|jt|rb|ribu|k)(?![a-z]))?", re.I)
 
 
 @dataclass
@@ -63,9 +63,8 @@ def auto_checks(caption: str, hashtags: list[str], knowledge: str, banned: list[
     """Cek deterministik untuk laporan (bukan pengganti QA LLM / penilaian manusia)."""
     flags = []
     low = caption.lower()
-    total = len(caption) + sum(len(h) + 1 for h in hashtags)
-    if total > 1200:
-        flags.append(f"panjang {total} karakter (> 1.200 yang diminta)")
+    if len(caption) > 1200:
+        flags.append(f"caption {len(caption)} karakter (> 1.200)")
     if not any(h in low for h in CTA_HINTS):
         flags.append("CTA tidak terdeteksi")
     if not 3 <= len(hashtags) <= 8:
@@ -118,6 +117,10 @@ def run_one(dsn: str, brief: str, *, keep: bool, llm_factory: Callable[[], Any],
                 elif role == "qa":
                     res.qa_issues.append([str(i) for i in out.get("issues", [])])
             res.rewrites = max(0, res.rewrites - 1)
+            fail = conn.execute("SELECT agent_role, error FROM run_steps WHERE run_id = %s AND status <> 'done' "
+                                "ORDER BY id DESC LIMIT 1", (rid,)).fetchone()
+            if fail and res.status != "AWAITING_APPROVAL":
+                res.error = f"langkah {fail[0]}: {fail[1]}"
             res.calls, res.cost_idr, res.cost_usd = llm.calls, llm.cost_idr, llm.cost_usd
             banned = conn.execute("SELECT banned_claims FROM brands ORDER BY id LIMIT 1").fetchone()[0]
             res.flags = auto_checks(res.caption, res.hashtags, knowledge, banned) if res.caption else []

@@ -23,7 +23,8 @@ from .knowledge import build_pack, current_version
 from .llm_client import BudgetBlocked, LLMError, LLMReply, parse_json
 
 MAX_REWRITES = 2
-CAPTION_MAX = 2200            # batas Instagram; prompt meminta ≤ 1.200
+CAPTION_MAX = 2200            # batas Instagram (caption + hashtag)
+CAPTION_SOFT_MAX = 1200       # target caption tanpa hashtag; AI tidak bisa menghitung → dicek di kode
 APPROVAL_TTL = timedelta(days=7)  # belum dijadwalkan; konten terjadwal: scheduled_at + 24 jam (§5)
 
 
@@ -199,6 +200,9 @@ def _local_checks(caption: str, tags: list[str], banned: list[str]) -> list[str]
     issues = []
     if not caption:
         issues.append("caption kosong")
+    if len(caption) > CAPTION_SOFT_MAX:
+        issues.append(f"caption {len(caption)} karakter, maksimal {CAPTION_SOFT_MAX}: padatkan, buang kalimat yang "
+                      "mengulang, pertahankan hook, fakta utama, dan CTA")
     if len(caption) + sum(len(t) + 1 for t in tags) > CAPTION_MAX:
         issues.append(f"caption + hashtag melebihi {CAPTION_MAX} karakter")
     low = caption.lower()

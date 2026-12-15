@@ -150,3 +150,11 @@ def test_truncated_twice_fails(brief, db, as_role):
     llm = FakeLLM(analis=[ANALYSIS], penulis=[LLMError("422 OUTPUT_TRUNCATED"), LLMError("422 OUTPUT_TRUNCATED")])
     conn, ctx, rid, cid = _run(as_role, brief, llm)
     assert resume_run(ctx, rid) == "FAILED"
+
+
+def test_long_caption_enforced_by_code_not_llm(brief, db, as_role):
+    long = dict(DRAFT, caption="Website untuk UMKM. " * 70)                      # ±1.400 karakter
+    llm = FakeLLM(analis=[ANALYSIS], penulis=[long, DRAFT], qa=[OK, OK])         # QA LLM meloloskan yang panjang
+    conn, ctx, rid, cid = _run(as_role, brief, llm)
+    assert resume_run(ctx, rid) == "AWAITING_APPROVAL"
+    assert "maksimal 1200" in llm.calls[3][1]                                    # ditulis ulang karena cek kode

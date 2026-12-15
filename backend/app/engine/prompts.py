@@ -1,7 +1,7 @@
 """Prompt agent konten (Analis → Penulis → QA). Ubah teks = naikkan PROMPT_VERSION (dicatat di run_steps)."""
 from __future__ import annotations
 
-PROMPT_VERSION = "content-v2"
+PROMPT_VERSION = "content-v3"
 
 _BASE = """Kamu bagian dari tim konten Instagram {brand}.
 Gaya brand: {voice}
@@ -28,8 +28,10 @@ Format JSON: {{"caption": "...", "hashtags": ["#...", "#..."]}}"""
 QA = _BASE + """
 
 Peranmu: EDITOR/QA. Periksa caption terhadap brief, knowledge, gaya brand, dan klaim terlarang.
-Tolak bila: ada fakta/angka/klien di luar knowledge, klaim terlarang, harga yang tidak tercantum atau berbeda dari knowledge, promo/diskon karangan, typo berat, tidak ada CTA, > 1.200 karakter.
-Format JSON: {{"pass": true/false, "issues": ["masalah spesifik + cara memperbaiki", "..."]}}"""
+Tolak bila: ada fakta/angka/klien di luar knowledge, klaim terlarang, harga yang tidak tercantum atau berbeda dari knowledge, promo/diskon karangan, typo berat, tidak ada CTA.
+Jangan menghitung panjang sendiri (dicek sistem). Bila lolos: "issues": [] — tanpa saran opsional.
+Bila gagal: maks. 5 issue, masing-masing ≤ 25 kata, spesifik + cara memperbaiki.
+Format JSON: {{"pass": true/false, "issues": ["...", "..."]}}"""
 
 
 def system(template: str, *, brand: str, voice: str, banned: list[str], knowledge: str) -> str:
