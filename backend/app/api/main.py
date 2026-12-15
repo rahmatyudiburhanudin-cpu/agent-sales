@@ -24,6 +24,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from ara_common import payload_hash, verify_payload_hash
 from pydantic import BaseModel, Field
 
+from app.core.db import pooled
 from app.core.secrets import get_secret
 
 from .cost_summary import cost_summary
@@ -103,7 +104,7 @@ class BudgetLimitBody(BaseModel):
 @app.post("/internal/telegram/budget-limit", dependencies=[Depends(require_service_token)])
 def telegram_budget_limit(body: BudgetLimitBody) -> dict[str, Any]:
     """Hanya admin. Penulisan dilakukan cost-gateway (api tidak punya hak tulis budgets)."""
-    with psycopg.connect(dsn(), autocommit=True) as conn:
+    with pooled(dsn(), autocommit=True) as conn:
         user = _telegram_user(conn, body.telegram_user_id, "budget_limit")
     if user["role"] != "admin":
         raise HTTPException(status_code=403, detail={"error": "FORBIDDEN_ROLE"})
@@ -139,7 +140,7 @@ class BriefBody(BaseModel):
 @app.post("/internal/telegram/brief", dependencies=[Depends(require_service_token)])
 def telegram_brief(body: BriefBody) -> dict[str, Any]:
     """Brief dari Telegram → tabel briefs; worker mengambilnya (polling) dan menjalankan pipeline (§4.1)."""
-    with psycopg.connect(dsn(), autocommit=True) as conn:
+    with pooled(dsn(), autocommit=True) as conn:
         user = _approver(conn, body.telegram_user_id, "brief")
         brand = conn.execute("SELECT id FROM brands ORDER BY id LIMIT 1").fetchone()
         if brand is None:
@@ -163,7 +164,7 @@ _APPROVAL_SQL = ("SELECT a.id, a.subject_type, a.subject_id, a.payload_json, a.p
 
 @app.get("/internal/telegram/approval/{approval_id}", dependencies=[Depends(require_service_token)])
 def telegram_approval(approval_id: int, telegram_user_id: int = Query(...)) -> dict[str, Any]:
-    with psycopg.connect(dsn(), autocommit=True) as conn:
+    with pooled(dsn(), autocommit=True) as conn:
         _approver(conn, telegram_user_id, "approval_view")
         row = conn.execute(_APPROVAL_SQL, (approval_id,)).fetchone()
     if row is None:
@@ -187,7 +188,7 @@ def telegram_decide(body: DecideBody) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail={"error": "NOTE_REQUIRED"})
     status = {"approve": "APPROVED", "reject": "REJECTED", "revise": "REVISION"}[body.decision]
     key = get_secret("payload_hmac_key").encode()
-    with psycopg.connect(dsn()) as conn:
+    with pooled(dsn()) as conn:
         user = _approver(conn, body.telegram_user_id, "approval_decide")
         row = conn.execute("SELECT payload_json, payload_hash, status, expires_at < now(), anonymized_at "
                            "FROM approvals WHERE id = %s FOR UPDATE", (body.approval_id,)).fetchone()
@@ -226,7 +227,7 @@ def telegram_edit_approve(body: EditApproveBody) -> dict[str, Any]:
     supersedes_approval_id) dengan hash baru; approval lama → SUPERSEDED. Satu transaksi."""
     key = get_secret("payload_hmac_key").encode()
     text = body.text.strip()
-    with psycopg.connect(dsn()) as conn:
+    with pooled(dsn()) as conn:
         user = _approver(conn, body.telegram_user_id, "approval_edit")
         row = conn.execute("SELECT subject_type, subject_id, payload_json, payload_hash, knowledge_version, risk_flags, "
                            "status, expires_at, expires_at < now(), anonymized_at FROM approvals "
@@ -272,7 +273,7 @@ def telegram_recipients(audience: str = Query(...)) -> dict[str, Any]:
     roles = AUDIENCE_ROLES.get(audience)
     if roles is None:
         raise HTTPException(status_code=422, detail={"error": "UNKNOWN_AUDIENCE"})
-    with psycopg.connect(dsn(), autocommit=True) as conn:
+    with pooled(dsn(), autocommit=True) as conn:
         rows = conn.execute("SELECT telegram_chat_id FROM users WHERE active AND role = ANY(%s) "
                             "AND telegram_chat_id IS NOT NULL ORDER BY id", (list(roles),)).fetchall()
     return {"chat_ids": [r[0] for r in rows]}
@@ -294,13 +295,13 @@ def health() -> dict[str, str]:
 
 @app.get("/internal/telegram/me", dependencies=[Depends(require_service_token)])
 def telegram_me(telegram_user_id: int = Query(...)) -> dict[str, Any]:
-    with psycopg.connect(dsn(), autocommit=True) as conn:
+    with pooled(dsn(), autocommit=True) as conn:
         return _telegram_user(conn, telegram_user_id, "me")
 
 
 @app.get("/internal/telegram/cost", dependencies=[Depends(require_service_token)])
 def telegram_cost(telegram_user_id: int = Query(...)) -> dict[str, Any]:
-    with psycopg.connect(dsn(), autocommit=True) as conn:
+    with pooled(dsn(), autocommit=True) as conn:
         user = _telegram_user(conn, telegram_user_id, "cost")
         if user["role"] not in COST_ROLES:
             raise HTTPException(status_code=403, detail={"error": "FORBIDDEN_ROLE"})

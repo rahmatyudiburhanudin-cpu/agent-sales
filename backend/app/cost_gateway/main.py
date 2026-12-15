@@ -23,6 +23,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core.notify import Publisher, RedisPublisher
+from app.core.db import pooled
 from app.core.secrets import get_secret
 
 from . import budget
@@ -131,7 +132,7 @@ class BudgetLimitRequest(BaseModel):
 
 @app.post("/v1/admin/budget-limit", dependencies=[Depends(require_admin_token)])
 def admin_budget_limit(req: BudgetLimitRequest) -> dict[str, Any]:
-    with psycopg.connect(dsn(), autocommit=True) as conn:
+    with pooled(dsn(), autocommit=True) as conn:
         try:
             result = set_budget_limit(conn, scope=req.scope, limit_idr=req.limit_idr,
                                       admin_user_id=req.admin_user_id)
@@ -144,7 +145,7 @@ def admin_budget_limit(req: BudgetLimitRequest) -> dict[str, Any]:
 @app.post("/v1/llm/complete", dependencies=[Depends(require_token)])
 def complete(req: CompleteRequest) -> dict[str, Any]:
     ids = dict(run_id=req.run_id, step_id=req.step_id, lead_id=req.lead_id, content_id=req.content_id)
-    with psycopg.connect(dsn(), autocommit=True) as conn:
+    with pooled(dsn(), autocommit=True) as conn:
         agent = load_agent(conn, req.agent_role)
         if req.max_tokens_multiplier > 1:
             agent = dataclasses.replace(agent, max_tokens=agent.max_tokens * req.max_tokens_multiplier)

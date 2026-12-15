@@ -61,7 +61,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [~] Endpoint admin internal (§6.2): ubah limit budget ✅ (`/v1/admin/budget-limit`); `price_rates`, `fx_markup`, adjustment rekonsiliasi belum
 - [x] Alert estimasi meleset > 3x / < 1/3 (§6.3) `check_estimate` di `alerts.py`, maks 1x/hari/agent. **Catatan desain:** yang dibandingkan token INPUT (aktual vs `est_input_tokens`), bukan biaya — estimasi biaya memakai `max_tokens` untuk output sehingga rasio biaya hampir selalu < 1/3 (spam), dan salah unit `price_rates` tidak terlihat dari rasio biaya karena tarifnya sama. Tes +1
 - [x] Kirim notifikasi ke stream `notifications` (§6.7) — alert budget (lihat Sisa Fase 0)
-- [ ] Connection pool (saat ini satu koneksi per request)
+- [x] Connection pool (`app/core/db.py`, psycopg_pool, maks `DB_POOL_MAX`=5, cek koneksi sebelum dipakai) di api & cost-gateway. Tes `test_db_pool.py` (2)
 
 ### webhook-receiver (§4.5)
 - [x] `GET /webhooks/meta` challenge (`hub.verify_token`), `POST` verifikasi `X-Hub-Signature-256`, batas body 1 MB

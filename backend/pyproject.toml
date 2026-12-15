@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "ara-common",
     "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.2",
     "anthropic>=2.20",
     "openai>=3.60",
     "fastapi>=0.160",
