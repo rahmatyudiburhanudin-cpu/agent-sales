@@ -8,6 +8,7 @@ dengan resume_run(). Approval & aksi keluar tetap wajib manusia (api_role).
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Protocol
@@ -20,9 +21,10 @@ from app.core.secrets import get_secret
 
 from . import prompts
 from .knowledge import build_pack, current_version
-from .llm_client import BudgetBlocked, LLMError, LLMReply, parse_json
+from .llm_client import BudgetBlocked, LLMError, LLMReply, LLMUnavailable, parse_json
 
 MAX_REWRITES = 2
+RETRY_UNAVAILABLE_S = 3
 CAPTION_MAX = 2200            # batas Instagram (caption + hashtag)
 CAPTION_SOFT_MAX = 1200       # target caption tanpa hashtag; AI tidak bisa menghitung → dicek di kode
 APPROVAL_TTL = timedelta(days=7)  # belum dijadwalkan; konten terjadwal: scheduled_at + 24 jam (§5)
@@ -58,6 +60,10 @@ def _step(ctx: Ctx, run_id: int, content_id: int, role: str, system: str, user: 
         (run_id, role, json.dumps({"user": user, "prompt_version": prompts.PROMPT_VERSION}))).fetchone()[0]
     try:
         try:
+            reply = ctx.llm.complete(role, system, user, run_id=run_id, step_id=sid, content_id=content_id)
+        except LLMUnavailable:
+            # provider/gateway sibuk sesaat (503): coba sekali lagi setelah jeda singkat
+            time.sleep(RETRY_UNAVAILABLE_S)
             reply = ctx.llm.complete(role, system, user, run_id=run_id, step_id=sid, content_id=content_id)
         except LLMError as e:
             if "OUTPUT_TRUNCATED" not in str(e) or isinstance(e, BudgetBlocked):

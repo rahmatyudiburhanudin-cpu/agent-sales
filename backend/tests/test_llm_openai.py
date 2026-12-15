@@ -99,3 +99,34 @@ def test_live_kenari(ds, as_role, db):
                     (out.usage_event_id,)).fetchone()
     print(f"\nLIVE kenari [{model}]: {out.text!r}\n  usage in/out={row[0]}/{row[1]} biaya=${row[2]} = Rp {row[3]}")
     assert out.text.strip()
+
+
+def test_provider_5xx_mapped_to_503_not_500(monkeypatch):
+    """koma.run sesekali 503 → cost-gateway menjawab 503 PROVIDER_UNAVAILABLE (bukan crash 500)."""
+    import httpx as _hx
+    import openai as _oa
+    from fastapi.testclient import TestClient
+
+    import app.cost_gateway.main as cg
+    err = _oa.InternalServerError("upstream busy", response=_hx.Response(503, request=_hx.Request("POST", "http://x")),
+                                  body=None)
+
+    def boom(*a, **k):
+        raise err
+    monkeypatch.setattr(cg, "call_openai_compatible", boom)
+    monkeypatch.setattr(cg, "load_agent", lambda conn, role: type("A", (), {"provider": "deepseek"})())
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr(cg, "pooled", lambda *a, **k: _Conn())
+    monkeypatch.setattr(cg, "current_fx_markup", lambda conn: 0)
+    monkeypatch.setenv("COSTGW_SERVICE_TOKEN", "t")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+    monkeypatch.setenv("COSTGW_DATABASE_URL", "host=127.0.0.1 port=1 dbname=x user=x")
+    r = TestClient(cg.app).post("/v1/llm/complete", headers={"Authorization": "Bearer t"},
+                                json={"agent_role": "penulis", "system": "s", "messages": [{"role": "user", "content": "x"}]})
+    assert r.status_code == 503 and r.json()["detail"]["error"] == "PROVIDER_UNAVAILABLE"

@@ -233,6 +233,13 @@ def complete(req: CompleteRequest) -> dict[str, Any]:
             raise HTTPException(422, {"error": "OUTPUT_TRUNCATED", "detail": str(e)})
         except ModelRefused as e:
             raise HTTPException(422, {"error": "MODEL_REFUSED", "detail": str(e)})
+        except (openai.APIStatusError, anthropic.APIStatusError) as e:
+            # provider error (mis. 503 sibuk): reservasi sudah dibatalkan adapter; boleh dicoba ulang pemanggil
+            code = getattr(e, "status_code", 0) or 0
+            raise HTTPException(503 if code >= 500 or code == 429 else 502,
+                                {"error": "PROVIDER_UNAVAILABLE", "detail": f"provider HTTP {code}"})
+        except (openai.APIConnectionError, anthropic.APIConnectionError) as e:
+            raise HTTPException(503, {"error": "PROVIDER_UNAVAILABLE", "detail": type(e).__name__})
         _alerts(conn, usage_event_id=out.usage_event_id)
         row = conn.execute("SELECT cost_idr FROM usage_events WHERE id = %s", (out.usage_event_id,)).fetchone()
     return {"text": out.text, "stop_reason": out.stop_reason, "usage": out.usage,

@@ -158,3 +158,12 @@ def test_long_caption_enforced_by_code_not_llm(brief, db, as_role):
     conn, ctx, rid, cid = _run(as_role, brief, llm)
     assert resume_run(ctx, rid) == "AWAITING_APPROVAL"
     assert "maksimal 1200" in llm.calls[3][1]                                    # ditulis ulang karena cek kode
+
+
+def test_provider_unavailable_retried_once(brief, db, as_role, monkeypatch):
+    import app.engine.content_pipeline as cp
+    from app.engine.llm_client import LLMUnavailable
+    monkeypatch.setattr(cp, "RETRY_UNAVAILABLE_S", 0)
+    llm = FakeLLM(analis=[LLMUnavailable("503 PROVIDER_UNAVAILABLE"), ANALYSIS], penulis=[DRAFT], qa=[OK])
+    conn, ctx, rid, cid = _run(as_role, brief, llm)
+    assert resume_run(ctx, rid) == "AWAITING_APPROVAL" and [c[0] for c in llm.calls][:2] == ["analis", "analis"]

@@ -34,8 +34,8 @@ ON CONFLICT (scope, period) DO NOTHING;
 -- 4) Agent untuk testing.
 --    'penulis' (konten, P1) memakai kenari/deepseek. 'lead_classifier' (P0) WAJIB claude (dijaga constraint DB).
 INSERT INTO agents (role, provider, model, prompt_version, effort, max_tokens, timeout_s, priority) VALUES
-  ('analis',          'deepseek', 'deepseek-v4-1-flash', 'content-v1', NULL, 600,  120, 'P1'),
-  ('penulis',         'deepseek', 'deepseek-v4-1-flash', 'content-v1', NULL, 1200, 120, 'P1'),
+  ('analis',          'deepseek', 'deepseek-v4-1-flash', 'content-v3', NULL, 1500, 120, 'P1'),
+  ('penulis',         'deepseek', 'deepseek-v4-1-flash', 'content-v3', NULL, 2000, 120, 'P1'),
   ('qa',              'deepseek', 'deepseek-v4-1-flash', 'content-v3', NULL, 1500, 120, 'P1'),
   ('lead_classifier', 'claude',   'claude-haiku-5-5',    'v1', 'low', 1024, 60,  'P0')
 ON CONFLICT (role) DO NOTHING;
