@@ -122,7 +122,7 @@ def test_revision_flow_creates_new_approval(env, db):
         finally:
             await c.aclose()
     prompt, reply, no_mode = _run(revise())
-    assert "Ketik catatan revisi" in prompt and "dikirim" in reply[0] and no_mode is None
+    assert "Menunggu balasan Revisi" in prompt and "dikirim" in reply[0] and no_mode is None
     assert db.execute("SELECT status, note FROM approvals WHERE id=%s", (aid,)).fetchone() == ("REVISION", "lebih singkat ya")
 
     assert worker.tick(ctx)["decisions"] == [(aid, "AWAITING_APPROVAL")]
@@ -226,7 +226,7 @@ def test_edit_and_approve(env, db):
         finally:
             await c.aclose()
     prompt, bad, preview, done, replay = _run(go())
-    assert "Ketik/tempel caption" in prompt and "klaim terlarang" in bad[0]
+    assert "Menunggu balasan Edit" in prompt and "klaim terlarang" in bad[0]
     assert mine in preview and "diedit manusia" in done[0] and "tidak ditemukan" in replay[0]
 
     rows = db.execute("SELECT id, status, edited_by_human, supersedes_approval_id, payload_json->>'text', "
@@ -238,3 +238,50 @@ def test_edit_and_approve(env, db):
     assert db.execute("SELECT caption, status FROM content_items").fetchone() == (mine, "SCHEDULED")
     a = db.execute("SELECT hashes_json FROM audit_log WHERE action='approval_edit_approve'").fetchone()[0]
     assert a["supersedes"] == aid and a["old_hash"] != a["new_hash"]
+
+
+def test_revise_and_edit_survive_bot_restart(env, db):
+    """Bug 2026-12-15: state revisi/edit di memori hilang saat redeploy. Kini konteks dibawa pesan reply/pratinjau."""
+    pub = ListPublisher()
+    ctx = make_ctx(env, FakeLLM(analis=[ANALYSIS, ANALYSIS], penulis=[DRAFT, DRAFT2, DRAFT], qa=[OK, OK, OK]), pub,
+                   knowledge="K", hmac_key=KEY.encode())
+    db.execute("INSERT INTO briefs (brand_id, goal, source) SELECT id, 'brief uji restart', 'web' FROM brands")
+    worker.tick(ctx)
+    aid = pub.events[-1]["approval_id"]
+    h = db.execute("SELECT payload_hash FROM approvals WHERE id=%s", (aid,)).fetchone()[0][:16]
+
+    async def revise_after_restart():
+        c = _client()
+        try:
+            assert ui.needs_prompt(f"apv|{aid}|rev|{h}") == ("rev", aid, h)
+            prompt = ui.prompt_message("rev", aid, h)                    # dikirim bot lama (ForceReply)
+            return await ui.handle_text(c, ADMIN, "lebih singkat", {}, reply_to_text=prompt)   # bot BARU, memori kosong
+        finally:
+            await c.aclose()
+    assert "dikirim" in _run(revise_after_restart())[0]
+    assert db.execute("SELECT status, note FROM approvals WHERE id=%s", (aid,)).fetchone() == ("REVISION", "lebih singkat")
+    worker.tick(ctx)
+    new = pub.events[-1]["approval_id"]
+    h2 = db.execute("SELECT payload_hash FROM approvals WHERE id=%s", (new,)).fetchone()[0][:16]
+    mine = "Caption final dari Matt #umkm"
+
+    async def edit_after_restart():
+        c = _client()
+        try:
+            preview, rows = await ui.handle_text(c, ADMIN, mine, {}, reply_to_text=ui.prompt_message("edit", new, h2))
+            # restart lagi sebelum tombol "Kirim teks ini" ditekan → teks diambil dari pesan pratinjau
+            return await ui.handle_callback(c, ADMIN, rows[0][0][1], {}, message_text=preview)
+        finally:
+            await c.aclose()
+    done = _run(edit_after_restart())
+    assert "diedit manusia" in done[0]
+    assert db.execute("SELECT payload_json->>'text', status FROM approvals WHERE supersedes_approval_id=%s",
+                      (new,)).fetchone() == (mine, "APPROVED")
+
+
+def test_ref_and_preview_parsing():
+    assert ui.parse_ref(ui.prompt_message("edit", 12, "a" * 16)) == ("edit", 12, "a" * 16)
+    assert ui.parse_ref("teks biasa") is None and ui.parse_ref(None) is None
+    pv = f"{ui.PREVIEW_HEAD}7:\n\nHalo\n\ndunia #x\n\n{ui.PREVIEW_TAIL}"
+    assert ui.preview_body(pv, 7) == "Halo\n\ndunia #x"
+    assert ui.preview_body(pv, 8) is None and ui.preview_body("palsu", 7) is None

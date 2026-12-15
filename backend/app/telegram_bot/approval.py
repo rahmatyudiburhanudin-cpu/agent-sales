@@ -10,6 +10,7 @@ Isi yang ditampilkan SELALU diambil dari api (payload yang di-hash), bukan dari 
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -61,7 +62,41 @@ def _err(e: Exception, telegram_user_id: int) -> str:
     raise e
 
 
-async def handle_callback(api: "ApiClient", tg: int, data: str, user_data: dict) -> tuple[str, Rows | None]:
+PREVIEW_HEAD = "Pratinjau caption baru untuk approval #"
+PREVIEW_TAIL = "Setujui teks ini persis seperti di atas?"
+_REF = re.compile(r"\[ref:(rev|edit)-(\d+)-([0-9a-f]{16})\]")
+
+
+def prompt_message(kind: str, aid: int, h: str) -> str:
+    """Pesan ForceReply. Penanda [ref:...] membuat balasan user bisa diproses walau bot restart (tanpa state memori)."""
+    if kind == "rev":
+        body = ("✏️ Tulis catatan revisi untuk approval #{aid} dengan MEMBALAS (reply) pesan ini.\n"
+                "Contoh: \"lebih singkat, tambahkan ajakan konsultasi gratis\".")
+    else:
+        body = ("📝 Tempel caption lengkap versi kamu (termasuk hashtag) untuk approval #{aid} dengan MEMBALAS (reply) "
+                "pesan ini. Kamu akan melihat pratinjau sebelum disetujui.")
+    return body.format(aid=aid) + f"\n\n[ref:{kind}-{aid}-{h}]"
+
+
+def parse_ref(text: str | None) -> tuple[str, int, str] | None:
+    m = _REF.search(text or "")
+    return (m.group(1), int(m.group(2)), m.group(3)) if m else None
+
+
+def preview_body(message_text: str | None, aid: int) -> str | None:
+    """Ambil caption dari pesan pratinjau milik bot (sumber teks saat tombol 'Kirim teks ini' ditekan)."""
+    t = message_text or ""
+    head = f"{PREVIEW_HEAD}{aid}:"
+    if not t.startswith(head) or not t.rstrip().endswith(PREVIEW_TAIL):
+        return None
+    body = t[len(head):t.rstrip().rfind(PREVIEW_TAIL)].strip()
+    return body or None
+
+
+async def handle_callback(api: "ApiClient", tg: int, data: str, user_data: dict,
+                          message_text: str | None = None) -> tuple[str, Rows | None]:
+    """Kembalikan (teks, tombol) untuk MENGGANTI pesan tempat tombol ditekan.
+    Untuk Revisi / Edit, pemanggil juga mengirim prompt ForceReply (lihat needs_prompt)."""
     parts = data.split("|")
     if len(parts) != 4 or not parts[1].isdigit():
         return "Tombol tidak dikenal.", None
@@ -71,10 +106,13 @@ async def handle_callback(api: "ApiClient", tg: int, data: str, user_data: dict)
             v = await api.decide(tg, aid, action, h)
             return approval_message(v)
         if kind == "apd" and action == "edit":
-            pending = user_data.pop("edit_text", None)
-            if not pending or pending[0] != aid:
+            body = preview_body(message_text, aid)
+            if body is None:  # cadangan: state memori (bot belum restart)
+                pending = user_data.pop("edit_text", None)
+                body = pending[1] if pending and pending[0] == aid else None
+            if body is None:
                 return "Teks edit tidak ditemukan. Tekan 📝 Edit & Setujui lagi.", None
-            v = await api.edit_approve(tg, aid, h, pending[1])
+            v = await api.edit_approve(tg, aid, h, body)
             text, _ = approval_message(v)
             return text.replace("menunggu persetujuan", "diedit manusia") + "\n(Versi lama digantikan.)", None
         if action == "view":
@@ -83,48 +121,57 @@ async def handle_callback(api: "ApiClient", tg: int, data: str, user_data: dict)
         v = await api.approval(tg, aid)
         if v["status"] != "PENDING" or action == "view":
             return approval_message(v)
-        text, _ = approval_message(v)
+        text, rows = approval_message(v)
         if action == "ok":
             return (f"{text}\n\nYakin SETUJUI konten ini? Setelah disetujui, konten masuk antrean posting.",
                     [[("✅ Ya, setujui", f"apd|{aid}|approve|{h}"), ("⬅️ Kembali", f"apv|{aid}|view|{h}")]])
         if action == "no":
             return (f"{text}\n\nYakin TOLAK konten ini?",
                     [[("❌ Ya, tolak", f"apd|{aid}|reject|{h}"), ("⬅️ Kembali", f"apv|{aid}|view|{h}")]])
-        if action == "edit":
-            user_data.pop("revise", None)
-            user_data["edit"] = (aid, h)
-            return (f"{text}\n\n📝 Ketik/tempel caption lengkap versi kamu (termasuk hashtag) sebagai balasan berikutnya. "
-                    "Kamu akan melihat pratinjau sebelum disetujui. Kirim /batal untuk membatalkan.",
-                    [[("⬅️ Batal edit", f"apv|{aid}|view|{h}")]])
-        if action == "rev":
-            user_data.pop("edit", None)
-            user_data["revise"] = (aid, h)
-            return (f"{text}\n\n✏️ Ketik catatan revisi sebagai balasan berikutnya (mis. \"lebih singkat, tambahkan "
-                    "promo konsultasi gratis\"). Kirim /batal untuk membatalkan.",
-                    [[("⬅️ Batal revisi", f"apv|{aid}|view|{h}")]])
+        if action in ("edit", "rev"):
+            user_data.pop("revise" if action == "edit" else "edit", None)
+            user_data["edit" if action == "edit" else "revise"] = (aid, h)
+            label = "Edit & Setujui" if action == "edit" else "Revisi"
+            return f"{text}\n\n⏳ Menunggu balasan {label} (lihat pesan di bawah).", rows
     except Exception as e:  # noqa: BLE001 — diterjemahkan ke pesan yang jelas
         return _err(e, tg), None
     return "Tombol tidak dikenal.", None
 
 
-async def handle_text(api: "ApiClient", tg: int, text: str, user_data: dict) -> tuple[str, Rows | None] | None:
-    """Pesan teks biasa: catatan revisi (mode revisi) atau teks baru (mode Edit & Setujui)."""
-    if "edit" in user_data:
-        aid, h = user_data.pop("edit")
-        body = text.strip()
-        if not body:
-            return "Teks kosong.", None
+def needs_prompt(data: str) -> tuple[str, int, str] | None:
+    """Tombol Revisi / Edit → (kind, approval_id, hash) untuk dikirim prompt ForceReply."""
+    parts = data.split("|")
+    if len(parts) == 4 and parts[0] == "apv" and parts[2] in ("rev", "edit") and parts[1].isdigit():
+        return parts[2], int(parts[1]), parts[3]
+    return None
+
+
+async def handle_text(api: "ApiClient", tg: int, text: str, user_data: dict,
+                      reply_to_text: str | None = None) -> tuple[str, Rows | None] | None:
+    """Teks dari user: catatan revisi atau caption baru. Sumber konteks (urut): pesan yang di-reply
+    (penanda [ref:...], tahan restart) → state memori. Tanpa keduanya → None (bukan untuk approval)."""
+    ref = parse_ref(reply_to_text)
+    if ref is not None:
+        kind, aid, h = ref
+        user_data.pop("revise", None)
+        user_data.pop("edit", None)
+    elif "edit" in user_data:
+        kind, (aid, h) = "edit", user_data.pop("edit")
+    elif "revise" in user_data:
+        kind, (aid, h) = "rev", user_data.pop("revise")
+    else:
+        return None
+    body = text.strip()
+    if not body:
+        return "Teks kosong.", None
+    if kind == "edit":
         if len(body) > 2200:
             return f"Teks terlalu panjang ({len(body)} karakter, maks 2.200). Tekan 📝 Edit & Setujui lagi.", None
         user_data["edit_text"] = (aid, body)
-        return (f"Pratinjau caption baru untuk approval #{aid}:\n\n{body}\n\nSetujui teks ini persis seperti di atas?",
+        return (f"{PREVIEW_HEAD}{aid}:\n\n{body}\n\n{PREVIEW_TAIL}",
                 [[("✅ Kirim teks ini", f"apd|{aid}|edit|{h}"), ("⬅️ Batal", f"apv|{aid}|view|{h}")]])
-    pending = user_data.pop("revise", None)
-    if pending is None:
-        return None
-    aid, h = pending
     try:
-        await api.decide(tg, aid, "revise", h, note=text)
+        await api.decide(tg, aid, "revise", h, note=body)
     except Exception as e:  # noqa: BLE001
         return _err(e, tg), None
-    return f"✏️ Revisi untuk approval #{aid} dikirim. AI menulis ulang; versi baru akan muncul di sini.", None
+    return f"✏️ Revisi untuk approval #{aid} dikirim. AI menulis ulang; versi baru akan muncul di sini (±1–3 menit).", None

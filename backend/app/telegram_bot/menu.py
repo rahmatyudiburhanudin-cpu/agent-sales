@@ -39,8 +39,8 @@ Ketik /brief diikuti isi brief, mis. /brief Promosi jasa website untuk UMKM, tek
 Tim AI bekerja berurutan: Analis (menentukan sudut konten) → Penulis (caption + hashtag) → QA (cek fakta,
 klaim terlarang, CTA; maks. 2x perbaikan). Draf lalu dikirim ke sini dengan tombol:
 • ✅ Setujui — konten masuk antrean posting (posting ke Instagram aktif setelah integrasi Meta)
-• ✏️ Revisi — ketik catatan, AI menulis ulang lalu draf baru dikirim lagi
-• 📝 Edit & Setujui — ketik caption versimu sendiri, cek pratinjau, lalu langsung disetujui
+• ✏️ Revisi — bot mengirim pesan permintaan; BALAS (reply) pesan itu dengan catatanmu, AI menulis ulang lalu draf baru dikirim lagi
+• 📝 Edit & Setujui — BALAS (reply) pesan permintaan dengan caption versimu, cek pratinjau, lalu tekan Kirim teks ini
 • ❌ Tolak — konten dibatalkan
 Setujui/Tolak selalu minta konfirmasi. Tidak ada yang diposting tanpa persetujuan manusia.
 

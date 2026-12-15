@@ -15,7 +15,8 @@ import os
 import socket
 
 import httpx
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest, Conflict
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from app.core.secrets import get_secret
@@ -282,17 +283,31 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
         q = update.callback_query
         if q is None or q.data is None:
             return
+        from .approval import needs_prompt, prompt_message
         await q.answer()
-        text, rows = await approval_callback(api, q.from_user.id, q.data, context.user_data)
-        await q.edit_message_text(text, reply_markup=_markup(rows))
+        msg_text = q.message.text if q.message is not None else None
+        text, rows = await approval_callback(api, q.from_user.id, q.data, context.user_data, msg_text)
+        try:
+            await q.edit_message_text(text, reply_markup=_markup(rows))
+        except BadRequest as e:  # tombol ditekan dua kali → isi sama
+            if "not modified" not in str(e).lower():
+                raise
+        ask = needs_prompt(q.data)
+        if ask is not None and rows is not None and q.message is not None:
+            # prompt ForceReply membawa penanda [ref:...] → tetap jalan walau bot restart sebelum user membalas
+            await q.message.reply_text(prompt_message(*ask), reply_markup=ForceReply(
+                selective=True, input_field_placeholder="Ketik di sini lalu kirim"))
 
     async def plain_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         from .approval import handle_text
         if update.effective_user is None or update.effective_message is None:
             return
-        reply = await handle_text(api, update.effective_user.id, update.effective_message.text or "",
-                                  context.user_data)
-        text, rows = reply if reply else ("Ketik /menu untuk melihat perintah.", None)
+        m = update.effective_message
+        reply_to = m.reply_to_message.text if m.reply_to_message is not None else None
+        reply = await handle_text(api, update.effective_user.id, m.text or "", context.user_data, reply_to)
+        text, rows = reply if reply else (
+            "Ketik /menu untuk melihat perintah. Untuk revisi/edit konten: tekan tombolnya, lalu BALAS (reply) "
+            "pesan permintaan dari bot.", None)
         await update.effective_message.reply_text(text, reply_markup=_markup(rows))
 
     async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -301,6 +316,20 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
         if update.effective_message is not None:
             await update.effective_message.reply_text("Dibatalkan.")
 
+    async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+        err = context.error
+        if isinstance(err, Conflict):  # dua instance saat redeploy; hilang sendiri
+            log.warning("Conflict getUpdates (instance lain sedang berjalan)")
+            return
+        log.error("handler error: %s: %s", type(err).__name__, str(err)[:300])
+        msg = getattr(update, "effective_message", None)
+        if msg is not None:
+            try:
+                await msg.reply_text("⚠️ Terjadi kesalahan saat memproses. Coba lagi; bila berulang, hubungi admin.")
+            except Exception:  # noqa: BLE001
+                pass
+
+    application.add_error_handler(on_error)
     private = filters.ChatType.PRIVATE
     application.add_handler(CommandHandler("brief", brief, filters=private))
     application.add_handler(CommandHandler("batal", cancel, filters=private))

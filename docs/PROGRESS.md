@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **182 lolos** (10 `ara_common` + 172 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **185 lolos** (10 `ara_common` + 175 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -170,6 +170,7 @@ Simpan sebagai file di `infra/secrets/` (satu nilai per file, tanpa newline). Li
 | `kenari_api_key` | tes live kenari (`ARA_LIVE_KENARI=1`, model via `ARA_KENARI_MODEL`) |
 
 ### Catatan teknis penting
+- **Bug 2026-12-15 (diperbaiki):** Revisi/Edit menyimpan state "menunggu teks" di memori bot → hilang saat redeploy (dua instance bot, `Conflict`). Kini stateless: prompt ForceReply membawa penanda `[ref:rev|edit-<id>-<hash16>]`, user MEMBALAS pesan itu; tombol "Kirim teks ini" mengambil caption dari pesan pratinjau milik bot. Railway api: `overlapSeconds=0`, `drainingSeconds=10`. Bot punya error handler. Tes +2 (simulasi restart).
 - **CI Linux:** `pg_ctl` gagal start karena socket default `/var/run/postgresql` tidak bisa ditulis user runner → conftest memakai `unix_socket_directories=<folder temp>` (selain Windows). CI & E2E staging hijau sejak `bdc1d89`.
 - **Git Bash + `railway ssh`:** path `/srv/...` diubah jadi path Windows. Pakai `MSYS_NO_PATHCONV=1`.
 - **redis-py 8 (asyncio):** batas baca default ±5 detik → `XREADGROUP block=5000` selalu `TimeoutError`. Klien pembaca stream wajib `socket_timeout` > durasi block (bot: 30 dtk).
