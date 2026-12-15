@@ -72,6 +72,10 @@ def format_notification(ev: dict[str, Any]) -> str | None:
     if ev.get("kind") == "recon_mismatch":
         d = "; ".join(f"{x['scope']}: budget Rp{x['budget_spent_idr']} vs ledger Rp{x['ledger_idr']}" for x in ev["diffs"])
         return f"⚠️ Rekonsiliasi internal {ev['period']} tidak cocok: {d}. Cek log cost-gateway / adjustment terakhir."
+    if ev.get("kind") == "knowledge_updated":
+        return (f"📚 Knowledge diperbarui (versi {ev['version']}, perubahan material). "
+                f"{ev['stale_content']} konten yang menunggu approval/terjadwal di-QA ulang dengan data baru; "
+                "draf baru akan dikirim untuk disetujui lagi.")
     if ev.get("kind") == "backup_failed":
         return (f"🚨 Backup database GAGAL: {ev.get('reason', '-')}\n"
                 "Backup berikutnya dicoba besok. Cek log (proses backup) dan ruang storage; jalankan manual: "

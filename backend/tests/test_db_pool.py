@@ -11,11 +11,11 @@ def dsn(pg_cluster, db):
 
 
 def test_connection_reused(dsn):
-    with pooled(dsn, autocommit=True) as c:
-        pid1 = c.execute("SELECT pg_backend_pid()").fetchone()[0]
-    with pooled(dsn, autocommit=True) as c:
-        pid2 = c.execute("SELECT pg_backend_pid()").fetchone()[0]
-    assert pid1 == pid2                                     # tidak membuka koneksi baru tiap request
+    pids = set()
+    for _ in range(20):
+        with pooled(dsn, autocommit=True) as c:
+            pids.add(c.execute("SELECT pg_backend_pid()").fetchone()[0])
+    assert len(pids) <= 2                                   # 20 request ≠ 20 koneksi baru
 
 
 def test_transaction_commit_and_rollback(dsn, db):

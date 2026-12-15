@@ -13,6 +13,7 @@ memproses hal yang sama. (§8.3 menyebut arq; untuk volume MVP polling DB cukup 
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -28,6 +29,7 @@ from app.core.schedule import DailySchedule
 from app.core.notify import Publisher, RedisPublisher
 
 from .content_pipeline import Ctx, make_ctx, resume_run, start_revision, start_run
+from .knowledge import current_version, sync as kb_sync
 from .llm_client import CostGatewayClient
 
 log = logging.getLogger("worker")
@@ -105,6 +107,30 @@ def blocked_runs(ctx: Ctx) -> list[str]:
     return [_with_run_lock(ctx, rid, lambda rid=rid: resume_run(ctx, rid)) for rid in ids]
 
 
+def stale_content(ctx: Ctx) -> list[str]:
+    """Knowledge berubah material (§6.6): konten STALE → QA ulang dengan knowledge baru → approval baru.
+    Caption terakhir (termasuk hasil Edit & Approve manusia) dipakai sebagai draf, bukan ditulis dari nol."""
+    out = []
+    rows = ctx.conn.execute(
+        "SELECT p.id, c.id, c.caption, c.hashtags FROM content_items c JOIN pipeline_runs p "
+        "ON p.kind = 'content' AND p.ref_id = c.id WHERE c.status = 'STALE' ORDER BY c.id LIMIT 5").fetchall()
+    for rid, cid, caption, hashtags in rows:
+        def handle(rid=rid, cid=cid, caption=caption, hashtags=hashtags) -> str:
+            kv = current_version(ctx.conn)
+            with ctx.conn.transaction():
+                ctx.conn.execute("UPDATE content_items SET knowledge_version = %s WHERE id = %s", (kv, cid))
+                ctx.conn.execute("UPDATE pipeline_runs SET knowledge_version = %s, status = 'TEXT_QA', "
+                                 "blocked_step = NULL WHERE id = %s", (kv, rid))
+                ctx.conn.execute("INSERT INTO run_steps (run_id, agent_role, status, input_json, output_json, "
+                                 "finished_at) VALUES (%s, 'penulis', 'done', %s, %s, now())",
+                                 (rid, json.dumps({"source": "stale_requeue"}),
+                                  json.dumps({"caption": caption or "", "hashtags": list(hashtags or [])},
+                                             ensure_ascii=False)))
+            return resume_run(ctx, rid)
+        out.append(_with_run_lock(ctx, rid, handle))
+    return out
+
+
 def retention_job(dsn: str, publisher: Publisher | None) -> bool:
     """Retensi harian (§5.2) sebagai app_retention. Gagal → notifikasi admin; dicoba ulang oleh DailySchedule."""
     from .retention import run_scheduled
@@ -125,7 +151,8 @@ def retention_job(dsn: str, publisher: Publisher | None) -> bool:
 
 
 def tick(ctx: Ctx) -> dict[str, Any]:
-    return {"briefs": new_briefs(ctx), "decisions": decided_approvals(ctx), "blocked": blocked_runs(ctx)}
+    return {"briefs": new_briefs(ctx), "decisions": decided_approvals(ctx), "blocked": blocked_runs(ctx),
+            "stale": stale_content(ctx)}
 
 
 def main() -> None:  # pragma: no cover - loop proses
@@ -138,6 +165,15 @@ def main() -> None:  # pragma: no cover - loop proses
     retention = DailySchedule(int(os.environ.get("RETENTION_HOUR", "3"))) if retention_dsn else None
     if retention is None:
         log.warning("RETENTION_DATABASE_URL tidak diset: retensi harian NONAKTIF")
+    try:  # knowledge ikut ter-deploy di image → catat versi; default material (§6.6)
+        with psycopg.connect(os.environ["WORKER_DATABASE_URL"], autocommit=True) as c0:
+            r = kb_sync(c0)
+        log.info("kb sync: %s", r)
+        if r.get("changed") and r.get("stale", {}).get("content") and publisher is not None:
+            publisher.publish({"kind": "knowledge_updated", "audience": "admin", "version": r["version"],
+                               "stale_content": r["stale"]["content"]})
+    except Exception as e:  # noqa: BLE001
+        log.warning("kb sync gagal: %s", type(e).__name__)
     log.info("worker konten aktif")
     while True:
         try:

@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **202 lolos** (10 `ara_common` + 192 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **205 lolos** (10 `ara_common` + 195 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -133,7 +133,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] **CLI uji massal brief** `python -m app.engine.eval <file> [--out laporan.md] [--parallel N] [--keep]`: pipeline yang sama dengan Telegram tanpa notifikasi; approval hasil eval → EXPIRED (tidak bisa diposting); laporan Markdown: lolos QA, tulis ulang, biaya (dari jawaban cost-gateway, field baru `cost_idr`), waktu, cek otomatis (harga harus ada di knowledge, klaim terlarang, CTA, jumlah hashtag, panjang). Contoh brief: `ops/eval/briefs_aratech.txt` (15, termasuk 2 brief jebakan). Migrasi 0005: worker boleh INSERT briefs (brief terjadwal §4.1). Tes `test_eval.py` (6)
 - [ ] Foto lampiran brief → storage (key = hash isi)
 - [ ] ig-gateway publish (write-ahead container, kuota, refresh token, cek `knowledge_version`), route media presigned
-- [ ] `STALE` untuk pending & scheduled
+- [x] `kb sync` + `STALE` (§6.6): `python -m app.engine.knowledge sync [--minor]|status` dan otomatis saat worker start (knowledge ikut image; default material). Hash isi pack & file harga (migrasi 0008); `--minor` ditolak bila file harga berubah. Material → approval konten PENDING/APPROVED (tanpa publish_job) & konten AWAITING_APPROVAL/SCHEDULED → STALE; worker memakai caption terakhir (termasuk hasil Edit & Approve) → QA ulang dengan knowledge baru → approval baru; notifikasi `knowledge_updated`. Tes `test_knowledge_sync.py` (3)
 
 ## Fase 3 / Pilot — Dashboard minimal + hardening (§7, §11)
 - [ ] Login, Approvals, Leads, daftar Content (Next.js 15)
