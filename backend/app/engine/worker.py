@@ -189,7 +189,8 @@ def main() -> None:  # pragma: no cover - loop proses
                 while True:
                     done = tick(ctx)
                     if kb_next is not None and time.time() >= kb_next:
-                        kb_next = None if knowledge_sync_job(os.environ["WORKER_DATABASE_URL"], publisher)                             else time.time() + 300
+                        ok = knowledge_sync_job(os.environ["WORKER_DATABASE_URL"], publisher)
+                        kb_next = None if ok else time.time() + 300
                     now = datetime.now(WIB)
                     if retention is not None and retention.due(now):
                         retention.record(now, retention_job(retention_dsn, publisher))
