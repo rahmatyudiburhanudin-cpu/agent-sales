@@ -100,3 +100,15 @@ def test_retention_role_cannot_bypass(seed, db, as_role):
         as_role("app_retention").execute("UPDATE leads SET stage='WON', anonymized_at=now() WHERE id=%s", (lead,))
     with pytest.raises(psycopg.Error):
         as_role("app_retention").execute("DELETE FROM messages WHERE lead_id=%s", (lead,))
+
+
+def test_worker_retention_job(seed, db, pg_cluster):
+    from app.core.notify import ListPublisher
+    from app.engine.worker import retention_job
+    old = _lead(db, seed["ig"], "lama", age="400 days")
+    _populate(db, seed, old, "old", age="400 days")
+    pub = ListPublisher()
+    ok = retention_job(f"host=127.0.0.1 port={pg_cluster['port']} dbname=ara_test user=app_retention", pub)
+    assert ok and pub.events == [] and _dump(db, old)["username"] is None
+    bad = retention_job("host=127.0.0.1 port=1 dbname=x user=app_retention", pub)
+    assert bad is False and pub.events[0]["kind"] == "retention_failed"

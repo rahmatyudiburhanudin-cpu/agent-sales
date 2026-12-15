@@ -44,7 +44,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] Runner migrasi `app/db/migrate.py` + `app/db/bootstrap.py` (migrasi + user login per container, idempotent)
 - [x] Tes keamanan DB terhadap PostgreSQL sungguhan (`backend/tests/test_db_guards.py`, 37 tes)
 - [x] `lead forget <lead_id>` + retensi terjadwal (§5.2): `app/engine/retention.py` (sebagai `app_retention`, trigger DB aktif). `forget` = satu transaksi untuk messages, run_steps, approvals (payload text/target + note), lead_identities, leads; berlaku juga WON; `retention_runs` + `audit_log lead_forget` hanya jumlah baris. `run` = run_steps > 90 hari + lead non-WON sepi > 12 bulan (angka usulan, final manajemen). CLI `python -m app.engine.retention forget|run` (env `RETENTION_DATABASE_URL`). Tes `test_retention.py` (4)
-- [ ] Jadwalkan `retention run` harian di worker/scheduler — saat worker dibuat
+- [x] Retensi harian terjadwal di worker (03:00 WIB, `RETENTION_DATABASE_URL` = app_retention; gagal → dicoba ulang tiap 30 menit maks 3x + notifikasi `retention_failed`). `DailySchedule` dipindah ke `app/core/schedule.py` (dipakai backup & retensi). Tes +1
 - [ ] Partisi `usage_events` — **[Nanti]**, sengaja tidak dibuat
 
 ### cost-gateway (§6)

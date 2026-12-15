@@ -16,10 +16,14 @@ from __future__ import annotations
 import logging
 import os
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Any
 
 import psycopg
 import redis
+
+from app.core.schedule import DailySchedule
 
 from app.core.notify import Publisher, RedisPublisher
 
@@ -30,6 +34,7 @@ log = logging.getLogger("worker")
 LOCK_BRIEF, LOCK_RUN = 720_000_000, 730_000_000
 BLOCKED_RETRY = "10 minutes"
 HEARTBEAT_KEY = "heartbeat:worker"
+WIB = ZoneInfo("Asia/Jakarta")
 
 
 def _lock(conn: psycopg.Connection, base: int, obj_id: int) -> bool:
@@ -100,6 +105,25 @@ def blocked_runs(ctx: Ctx) -> list[str]:
     return [_with_run_lock(ctx, rid, lambda rid=rid: resume_run(ctx, rid)) for rid in ids]
 
 
+def retention_job(dsn: str, publisher: Publisher | None) -> bool:
+    """Retensi harian (§5.2) sebagai app_retention. Gagal → notifikasi admin; dicoba ulang oleh DailySchedule."""
+    from .retention import run_scheduled
+    try:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            summary = run_scheduled(conn)
+        log.info("retensi harian: %s", summary)
+        return True
+    except Exception as e:  # noqa: BLE001
+        reason = f"{type(e).__name__}: {str(e)[:150]}"
+        log.error("retensi GAGAL: %s", reason)
+        if publisher is not None:
+            try:
+                publisher.publish({"kind": "retention_failed", "audience": "admin", "reason": reason})
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+
+
 def tick(ctx: Ctx) -> dict[str, Any]:
     return {"briefs": new_briefs(ctx), "decisions": decided_approvals(ctx), "blocked": blocked_runs(ctx)}
 
@@ -110,6 +134,10 @@ def main() -> None:  # pragma: no cover - loop proses
     publisher: Publisher | None = RedisPublisher(redis_url) if redis_url else None
     llm = CostGatewayClient()
     hb = redis.Redis.from_url(redis_url, socket_timeout=5) if redis_url else None
+    retention_dsn = os.environ.get("RETENTION_DATABASE_URL")
+    retention = DailySchedule(int(os.environ.get("RETENTION_HOUR", "3"))) if retention_dsn else None
+    if retention is None:
+        log.warning("RETENTION_DATABASE_URL tidak diset: retensi harian NONAKTIF")
     log.info("worker konten aktif")
     while True:
         try:
@@ -117,6 +145,9 @@ def main() -> None:  # pragma: no cover - loop proses
                 ctx = make_ctx(conn, llm, publisher)
                 while True:
                     done = tick(ctx)
+                    now = datetime.now(WIB)
+                    if retention is not None and retention.due(now):
+                        retention.record(now, retention_job(retention_dsn, publisher))
                     if hb is not None:
                         try:
                             hb.set(HEARTBEAT_KEY, str(int(time.time())), ex=300)  # dibaca /status (monitor)

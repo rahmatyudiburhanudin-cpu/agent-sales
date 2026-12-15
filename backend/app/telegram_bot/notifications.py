@@ -61,6 +61,9 @@ def format_notification(ev: dict[str, Any]) -> str | None:
     if ev.get("kind") == "content_blocked":
         return (f"⛔ Konten #{ev['content_id']} berhenti di langkah {ev['step']} karena budget habis.\n"
                 "Naikkan limit (/setlimit); worker melanjutkan otomatis dari langkah yang sama dalam ±10 menit.")
+    if ev.get("kind") == "retention_failed":
+        return (f"🚨 Retensi data harian GAGAL: {ev.get('reason', '-')}\n"
+                "Data customer lama belum dianonimkan hari ini; dicoba ulang otomatis. Cek log worker.")
     if ev.get("kind") == "backup_failed":
         return (f"🚨 Backup database GAGAL: {ev.get('reason', '-')}\n"
                 "Backup berikutnya dicoba besok. Cek log (proses backup) dan ruang storage; jalankan manual: "
