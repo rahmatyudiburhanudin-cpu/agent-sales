@@ -52,7 +52,8 @@ class CostGatewayClient:
         except ValueError:
             detail = None
         err = detail.get("error") if isinstance(detail, dict) else None
-        msg = f"{r.status_code} {err or detail}"
+        extra = detail.get("detail") if isinstance(detail, dict) else None
+        msg = f"{r.status_code} {err or detail}" + (f": {str(extra)[:150]}" if extra else "")
         if r.status_code == 409 and err == "BUDGET_EXCEEDED":
             raise BudgetBlocked(msg)
         if r.status_code in (502, 503, 504) and err != "COST_CONFIG":

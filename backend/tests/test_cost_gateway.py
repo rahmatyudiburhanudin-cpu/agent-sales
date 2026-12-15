@@ -293,3 +293,12 @@ def test_live_claude_haiku(cfg, as_role, db):
                     "WHERE id=%s", (out.usage_event_id,)).fetchone()
     print(f"\nLIVE: jawaban={out.text!r} usage(in,out)={row[0]},{row[1]} biaya=${row[2]} = Rp {row[3]} stop={row[4]}")
     assert row[0] > 0 and row[1] > 0 and budgets(db)["lead_cap"][1] == 0
+
+
+def test_cache_tokens_without_rate_billed_at_input_price():
+    from app.cost_gateway.pricing import Rate
+    rates = {"input_token": Rate(Decimal("0.05"), "per_1m"), "output_token": Rate(Decimal("0.48"), "per_1m")}
+    # koma.run/OpenAI-compatible melaporkan cached_tokens walau model tidak punya tarif cache → tarif input, bukan error
+    assert cost_usd(rates, {"input_token": 0, "cache_read": 1_000_000, "output_token": 0}) == Decimal("0.05")
+    with pytest.raises(PriceNotConfigured):
+        cost_usd(rates, {"image": 1})                    # unit lain tanpa tarif tetap fail closed

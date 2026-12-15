@@ -131,9 +131,9 @@ flowchart LR
 ### Tim agent
 | Agent | Tugas | Model (staging) |
 |---|---|---|
-| **Analis** | Brief → sudut konten, audiens, poin kunci, CTA | DeepSeek (kenari) |
-| **Penulis** | Caption + hashtag sesuai gaya brand dan knowledge | DeepSeek (kenari) |
-| **Editor/QA** | Cek fakta di luar knowledge, klaim terlarang, harga pasti, CTA, panjang. Maks 2x perbaikan | DeepSeek (kenari) |
+| **Analis** | Brief → sudut konten, audiens, poin kunci, CTA | DeepSeek V4.1 Flash (koma.run) |
+| **Penulis** | Caption + hashtag sesuai gaya brand dan knowledge | DeepSeek V4.1 Flash (koma.run) |
+| **Editor/QA** | Cek fakta di luar knowledge, klaim terlarang, harga, CTA (panjang dicek kode). Maks 2x perbaikan | DeepSeek V4.1 Flash (koma.run) |
 | **Lead Classifier** | Intent DM/komentar, skor 0–100, saring spam | Claude Haiku |
 | **Lead Responder** [Fase 1] | Draf balasan + perlu eskalasi ke sales? | Claude |
 
@@ -258,4 +258,4 @@ cd backend && ../.venv/Scripts/python -m pytest
 ## Secret dan data
 - Secret **tidak pernah di-commit**. Di server: file di `infra/secrets/` (lihat README di sana). Di Railway: variable per service.
 - Repo ini **privat**. Tetap jangan commit secret atau data customer.
-- kenari.id (reseller DeepSeek) hanya untuk konten dari knowledge publik, **tidak pernah data customer**. Balasan ke customer (lead) selalu memakai Claude.
+- kenari.id / koma.run (reseller pihak ketiga) hanya untuk konten dari knowledge publik, **tidak pernah data customer**. Balasan ke customer (lead) selalu memakai Claude.

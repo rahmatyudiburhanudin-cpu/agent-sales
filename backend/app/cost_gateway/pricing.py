@@ -46,13 +46,20 @@ def load_rates(conn: psycopg.Connection, service: str, model: str, *, variant: s
     return {unit: Rate(Decimal(price), basis) for unit, price, basis in rows}
 
 
+# Token cache tanpa tarif khusus ditagih dengan tarif input biasa (konservatif: cache tidak pernah lebih mahal dari
+# input di provider mana pun, dan tidak pernah dianggap gratis). Mencegah panggilan yang SUDAH ditagih provider
+# gagal dicatat hanya karena gateway OpenAI-compatible tiba-tiba melaporkan cached_tokens.
+FALLBACK_UNIT = {"cache_read": "input_token", "cache_write": "input_token"}
+
+
 def cost_usd(rates: dict[str, Rate], quantities: dict[str, int]) -> Decimal:
-    """Total biaya USD. Unit dengan kuantitas > 0 tapi tanpa tarif → error (bukan dianggap gratis)."""
+    """Total biaya USD. Unit dengan kuantitas > 0 tapi tanpa tarif (dan tanpa cadangan) → error, bukan gratis."""
     total = Decimal(0)
     for unit, qty in quantities.items():
         if not qty:
             continue
-        if unit not in rates:
+        rate = rates.get(unit) or rates.get(FALLBACK_UNIT.get(unit, ""))
+        if rate is None:
             raise PriceNotConfigured(f"tarif untuk unit {unit!r} belum ada")
-        total += rates[unit].cost(qty)
+        total += rate.cost(qty)
     return total
