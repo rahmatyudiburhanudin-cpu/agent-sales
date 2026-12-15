@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      redis:                      # tes konkurensi debounce terhadap Redis sungguhan
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      ARA_TEST_REDIS_URL: redis://localhost:6379/15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: PostgreSQL binaries (initdb, pg_ctl) ke PATH
+        run: |
+          PGBIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)
+          echo "$PGBIN" >> "$GITHUB_PATH"
+          "$PGBIN/initdb" --version
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e packages/ara_common -e "backend[test]"
+
+      - name: Tes ara_common
+        run: python -m pytest packages/ara_common -q
+
+      - name: Tes backend (PostgreSQL sungguhan + Redis; termasuk e2e bot → api → worker)
+        working-directory: backend
+        run: python -m pytest -q
+
+      - name: Cek sintaks skrip ops
+        run: python -m py_compile ops/staging_check.py

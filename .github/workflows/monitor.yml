@@ -1,0 +1,29 @@
+name: Monitor staging
+
+# Monitor eksternal (§9): berjalan di luar server, jadi tetap memberi alert walau server mati.
+# GitHub menjalankan cron "paling cepat" tiap 5 menit dan bisa terlambat beberapa menit saat sibuk.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cek kesehatan (/status + webhook)
+        env:
+          STAGING_API_URL: ${{ vars.STAGING_API_URL }}
+          STAGING_WEBHOOK_URL: ${{ vars.STAGING_WEBHOOK_URL }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python ops/staging_check.py --mode monitor

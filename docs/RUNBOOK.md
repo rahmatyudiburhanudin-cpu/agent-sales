@@ -1,0 +1,62 @@
+# Runbook operasional — ARA Sales Agent
+
+Panduan singkat saat ada masalah. Semua perintah `python -m ...` dijalankan **di dalam container** (Railway:
+`railway ssh --service api -- <perintah>`; di Git Bash Windows set `MSYS_NO_PATHCONV=1` dulu).
+
+## 1. Monitor & CI (GitHub Actions)
+
+| Workflow | Kapan | Isi |
+|---|---|---|
+| **CI** (`ci.yml`) | setiap push/PR | Semua tes (PostgreSQL sungguhan + Redis), termasuk e2e bot → api → worker |
+| **Monitor staging** (`monitor.yml`) | tiap 10 menit | `GET /status` (DB, cost-gateway, heartbeat worker & bot) + webhook `/health`. Gagal → dicek ulang 60 dtk → alert Telegram |
+| **E2E staging** (`e2e-staging.yml`) | setelah CI sukses di main (tunggu deploy 4 menit), harian 08:00 WIB, manual | Kesehatan + keamanan route publik: endpoint internal 404, `/docs` 404, webhook tanpa signature 401, verify token salah 403 / benar → challenge, halaman privacy |
+
+**Setelan di GitHub** (Settings → Secrets and variables → Actions):
+- Secrets: `TG_BOT_TOKEN` (token bot), `TG_CHAT_ID` (Telegram ID admin), `META_VERIFY_TOKEN` (sama dengan Railway).
+- Variables (opsional): `STAGING_API_URL`, `STAGING_WEBHOOK_URL` (default: domain Railway staging).
+- Jalankan manual: tab **Actions** → pilih workflow → **Run workflow**.
+- Cek lokal: `python ops/staging_check.py --mode full`.
+
+`/status` publik dan aman dibuka: `{"status":"ok","checks":{"database":"ok","cost_gateway":"ok","worker":"ok","telegram_bot":"ok"}}`.
+Heartbeat worker/bot dianggap mati bila > 10 menit tidak diperbarui.
+
+## 2. Backup database
+
+- Otomatis **tiap hari 02:00 WIB**, retensi **30 hari** (`app/ops/backup.py`), sebagai role `app_backup`
+  (`pg_read_all_data`: hanya baca). Setiap backup diverifikasi (`pg_restore --list`) sebelum diunggah.
+- Staging Railway: bucket **`ara-backups`** (region Singapura, prefix `postgres/`). Backup bawaan Railway butuh plan Pro.
+- Produksi (Docker Compose): service `backup` → volume `backups`. **Salin volume ini ke lokasi lain** secara rutin
+  (CloudPanel backup / rclone), atau set `BACKUP_S3_*` ke S3 di luar server.
+- Gagal → notifikasi Telegram "🚨 Backup database GAGAL".
+
+```bash
+python -m app.ops.backup once                      # backup sekarang
+python -m app.ops.backup list                      # daftar backup
+python -m app.ops.backup download postgres/ara-20261216-020000.dump /tmp/db.dump
+```
+
+### Restore (latihan minimal sebulan sekali)
+1. Unduh backup (perintah di atas) ke mesin yang bisa mengakses database tujuan.
+2. Restore ke **database baru** dulu, jangan langsung menimpa produksi:
+   `createdb ara_restore && pg_restore --no-owner --no-privileges -d "<DSN ke ara_restore>" /tmp/db.dump`
+3. Cek data (jumlah baris tabel utama), lalu alihkan aplikasi atau salin data yang dibutuhkan.
+4. Restore penuh menimpa: `pg_restore --clean --if-exists -d "<DSN superuser>" /tmp/db.dump`, lalu jalankan
+   `python -m app.db.bootstrap` agar user login & password sinkron.
+
+## 3. Masalah umum
+
+| Gejala | Langkah |
+|---|---|
+| Alert monitor: `worker` gagal | Log service api (Railway) → cari `worker error`. Restart: `railway service restart --service api` |
+| Alert: `cost_gateway` gagal | Log cost-gateway; cek `/ready` dari dalam container (`python -m app.cost_gateway.smoke`) |
+| Bot tidak membalas | Log: `Conflict: terminated by other getUpdates` = ada instance bot lain (laptop?) — matikan. Sebentar saat redeploy itu normal |
+| Konten berhenti "budget habis" | `/cost`, lalu `/setlimit <scope> <nominal>`; worker melanjutkan otomatis ≤ 10 menit |
+| Kurs basi | Log cost-gateway `ambil kurs gagal`; isi manual: `INSERT INTO fx_rates (date, usd_idr, source) VALUES (current_date, <kurs>, 'manual')` |
+| Permintaan hapus data customer | `RETENTION_DATABASE_URL=... python -m app.engine.retention forget <lead_id>` |
+
+## 4. Rotasi secret (wajib setelah secret pernah tertulis di chat / bocor)
+1. Buat nilai baru di penyedia (Anthropic console, kenari, @BotFather `/revoke`, Meta App Secret).
+2. Ganti variable di Railway (atau file `infra/secrets/` di server) → service redeploy otomatis.
+3. Password DB per role: ganti `DB_PASSWORD_APP_*` (shared + service), redeploy cost-gateway (bootstrap `ALTER ROLE`).
+4. Password superuser Postgres Railway: ganti `POSTGRES_PASSWORD` di service Postgres **dan** pastikan `DATABASE_URL`
+   pada cost-gateway ikut berubah (referensi `${{Postgres.DATABASE_URL}}`), lalu redeploy.

@@ -19,6 +19,7 @@ import time
 from typing import Any
 
 import psycopg
+import redis
 
 from app.core.notify import Publisher, RedisPublisher
 
@@ -28,6 +29,7 @@ from .llm_client import CostGatewayClient
 log = logging.getLogger("worker")
 LOCK_BRIEF, LOCK_RUN = 720_000_000, 730_000_000
 BLOCKED_RETRY = "10 minutes"
+HEARTBEAT_KEY = "heartbeat:worker"
 
 
 def _lock(conn: psycopg.Connection, base: int, obj_id: int) -> bool:
@@ -107,6 +109,7 @@ def main() -> None:  # pragma: no cover - loop proses
     redis_url = os.environ.get("WORKER_REDIS_URL")
     publisher: Publisher | None = RedisPublisher(redis_url) if redis_url else None
     llm = CostGatewayClient()
+    hb = redis.Redis.from_url(redis_url, socket_timeout=5) if redis_url else None
     log.info("worker konten aktif")
     while True:
         try:
@@ -114,6 +117,11 @@ def main() -> None:  # pragma: no cover - loop proses
                 ctx = make_ctx(conn, llm, publisher)
                 while True:
                     done = tick(ctx)
+                    if hb is not None:
+                        try:
+                            hb.set(HEARTBEAT_KEY, str(int(time.time())), ex=300)  # dibaca /status (monitor)
+                        except Exception:  # noqa: BLE001 — heartbeat tidak boleh menghentikan worker
+                            pass
                     if any(done.values()):
                         log.info("tick: %s", done)
                     time.sleep(5)

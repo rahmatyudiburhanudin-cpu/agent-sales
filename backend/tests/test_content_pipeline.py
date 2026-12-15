@@ -135,7 +135,8 @@ def test_knowledge_pack_skips_readme(tmp_path):
     (tmp_path / "02-b.md").write_text("B", encoding="utf-8")
     (tmp_path / "01-a.md").write_text("A", encoding="utf-8")
     assert build_pack(tmp_path) == "A\n\nB"
-    assert "DUMMY" in build_pack()                                      # knowledge/ repo = dummy
+    pack = build_pack()                                                  # knowledge/ asli
+    assert "PT Aratech Nusantara Indonesia" in pack and "Corevo" in pack and "README" not in pack
 
 
 def test_truncated_output_retried_once_with_double_tokens(brief, db, as_role):

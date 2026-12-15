@@ -14,6 +14,7 @@ Tiga prinsip yang dijaga di kode **dan** di database:
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Desain final (v1.8): panduan kerja |
 | **[`docs/PROGRESS.md`](docs/PROGRESS.md)** | **Ceklis yang sudah dan belum dikerjakan. Mulai dari sini saat melanjutkan** |
 | [`docs/DEPLOY_RAILWAY.md`](docs/DEPLOY_RAILWAY.md) | Deploy staging di Railway |
+| [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Operasional: monitor, CI, backup/restore, rotasi secret |
 | [`AGENTS.md`](AGENTS.md) | Instruksi untuk AI coding assistant |
 
 ---
@@ -29,6 +30,7 @@ Tiga prinsip yang dijaga di kode **dan** di database:
 | webhook-receiver (signature Meta) + halaman privacy / penghapusan data / OAuth | ✅ live di Railway |
 | ig-gateway: token terenkripsi, OAuth, refresh + alert token | ✅ kode siap, menunggu Meta App |
 | Posting ke Instagram, pipeline lead (DM/komentar) | ⏳ menunggu Meta App |
+| Knowledge asli (website + portofolio), backup harian, monitor eksternal, CI, e2e staging | ✅ |
 | Foto lampiran brief, dashboard web | ⏳ berikutnya |
 
 Detail lengkap ada di [`docs/PROGRESS.md`](docs/PROGRESS.md).
@@ -233,7 +235,9 @@ backend/
   app/webhook_receiver/   signature Meta → stream Redis, callback penghapusan data
   app/core/               secret (env/file), stream notifications
   tests/                  tes terhadap PostgreSQL sungguhan (cluster sementara)
-knowledge/                knowledge pack untuk agent (SAAT INI DUMMY, karena repo publik)
+knowledge/                knowledge pack agent: profil, layanan, portofolio, harga publik, aturan konten
+ops/                      staging_check.py (monitor eksternal + e2e staging)
+.github/workflows/        CI, monitor tiap 10 menit, e2e staging
 infra/                    docker-compose, Caddyfile, ACL Redis (server sendiri)
 deploy/railway/           seed staging + referensi pengaturan Railway
 ```
@@ -253,5 +257,5 @@ cd backend && ../.venv/Scripts/python -m pytest
 
 ## Secret dan data
 - Secret **tidak pernah di-commit**. Di server: file di `infra/secrets/` (lihat README di sana). Di Railway: variable per service.
-- **Repo ini publik.** Jangan commit data customer, atau knowledge dan harga ARA yang asli. Jadikan repo privat dulu sebelum mengisi `knowledge/` dengan dokumen asli.
-- kenari.id (reseller DeepSeek) **hanya untuk data dummy**. Balasan ke customer (lead) selalu memakai Claude.
+- Repo ini **privat**. Tetap jangan commit secret atau data customer.
+- kenari.id (reseller DeepSeek) hanya untuk konten dari knowledge publik, **tidak pernah data customer**. Balasan ke customer (lead) selalu memakai Claude.

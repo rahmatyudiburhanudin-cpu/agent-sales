@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -17,6 +18,7 @@ from .formatting import SCOPE_LABEL, rupiah
 
 log = logging.getLogger("telegram_bot.notifications")
 GROUP = "telegram-bot"
+HEARTBEAT_KEY = "heartbeat:telegram-bot"
 Send = Callable[[int, str], Awaitable[Any]]
 
 
@@ -59,6 +61,10 @@ def format_notification(ev: dict[str, Any]) -> str | None:
     if ev.get("kind") == "content_blocked":
         return (f"⛔ Konten #{ev['content_id']} berhenti di langkah {ev['step']} karena budget habis.\n"
                 "Naikkan limit (/setlimit); worker melanjutkan otomatis dari langkah yang sama dalam ±10 menit.")
+    if ev.get("kind") == "backup_failed":
+        return (f"🚨 Backup database GAGAL: {ev.get('reason', '-')}\n"
+                "Backup berikutnya dicoba besok. Cek log (proses backup) dan ruang storage; jalankan manual: "
+                "python -m app.ops.backup once")
     if ev.get("kind") == "fx_stale":
         last = ev.get("last_date") or "belum pernah"
         return (f"⚠️ Kurs USD→IDR basi (terakhir: {last}).\nJob kurs harian gagal. Setelah 5 hari tanpa kurs, "
@@ -123,6 +129,7 @@ async def run_forever(r, consumer: str, recipients, send: Send, render=None) -> 
         try:
             await process_batch(r, consumer, recipients, send, pending=True, render=render)   # sisa gagal dulu
             await process_batch(r, consumer, recipients, send, pending=False, render=render)  # lalu pesan baru
+            await r.set(HEARTBEAT_KEY, str(int(time.time())), ex=300)  # dibaca /status (monitor)
         except asyncio.CancelledError:
             raise
         except Exception as e:

@@ -108,6 +108,18 @@ services:
     # tanpa akses database; keputusan dikirim ke api dengan token service
     secrets: [telegram_bot_token, redis_password_telegram, service_token_telegram]
 
+  backup:
+    <<: *backend
+    # pg_dump harian 02:00 WIB sebagai app_backup (pg_read_all_data) → volume backups, retensi 30 hari.
+    # Volume ini ada di server yang sama: salin rutin ke lokasi lain (CloudPanel backup / rclone / S3 via
+    # BACKUP_S3_* env). Alert gagal → stream notifications → Telegram admin.
+    entrypoint: ["sh", "-c", "export BACKUP_DATABASE_URL=\"postgresql://app_backup:$$(cat /run/secrets/db_password_app_backup)@postgres:5432/ara\"; exec python -m app.ops.backup loop"]
+    environment:
+      BACKUP_DIR: /backups
+      BACKUP_RETENTION_DAYS: "30"
+    volumes: [backups:/backups]
+    secrets: [db_password_app_backup]
+
   web:
     build:
       context: ../web
@@ -124,6 +136,7 @@ volumes:
   pg_data: {}
   redis_data: {}
   minio_data: {}
+  backups: {}
 
 secrets:
   db_password_migrator:      {file: ./secrets/db_password_migrator}
@@ -132,6 +145,7 @@ secrets:
   db_password_app_costgw:    {file: ./secrets/db_password_app_costgw}
   db_password_app_iggw:      {file: ./secrets/db_password_app_iggw}
   db_password_app_retention: {file: ./secrets/db_password_app_retention}
+  db_password_app_backup:    {file: ./secrets/db_password_app_backup}
   redis_password_api:        {file: ./secrets/redis_password_api}
   redis_password_webhook:    {file: ./secrets/redis_password_webhook}
   redis_password_worker:     {file: ./secrets/redis_password_worker}

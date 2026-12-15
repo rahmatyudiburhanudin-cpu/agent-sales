@@ -17,11 +17,11 @@ Kamu melanjutkan proyek **ARA Sales Agent**. Sebelum menulis kode apa pun:
 - **Human-in-the-loop wajib.** Tidak ada aksi keluar (post, DM, balas komentar) tanpa approval `APPROVED`. Hanya `api_role` yang boleh menulis status APPROVED/REJECTED.
 - **ig-gateway satu-satunya yang bisa membuka token Instagram; cost-gateway satu-satunya pemegang API key LLM berbayar.** Kedua container itu **tidak pernah** punya route publik.
 - **Semua panggilan LLM lewat cost-gateway** (reserve → panggil → settle). Jangan memanggil provider langsung dari worker/api.
-- **Balasan lead (P0, data customer) selalu Claude.** DeepSeek/kenari hanya untuk konten. kenari = reseller pihak ketiga → **hanya data dummy**.
+- **Balasan lead (P0, data customer) selalu Claude.** DeepSeek/kenari hanya untuk konten. kenari = reseller pihak ketiga → **tidak boleh menerima data customer atau rahasia internal**; knowledge publik perusahaan (`knowledge/`, dari website + portofolio) boleh.
 - Budget: kunci baris dengan `SELECT … FOR UPDATE ORDER BY lock_rank`. Jangan `UPDATE … WHERE id IN (…)`.
 - `usage_events` dan `audit_log` append-only. `audit_log` tidak boleh berisi teks pesan/data pribadi (hanya ID & hash).
 - Hash approval hanya lewat `ara_common.payload_hash` (jangan menyalin logika kanonikalisasi).
-- Repo ini **publik**: jangan commit secret, data customer, atau knowledge/harga ARA asli.
+- Repo ini **privat** (sejak 2026-12-15), tapi tetap: jangan commit secret atau data customer.
 
 ## Tes
 ```bash

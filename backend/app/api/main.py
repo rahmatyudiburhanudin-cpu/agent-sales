@@ -31,7 +31,7 @@ from .legal import data_deletion_html, oauth_code_html, privacy_html
 
 app = FastAPI(title="ara api", docs_url=None, redoc_url=None, openapi_url=None)
 
-PUBLIC_PATHS = {"/privacy", "/data-deletion", "/oauth/ig", "/health"}
+PUBLIC_PATHS = {"/privacy", "/data-deletion", "/oauth/ig", "/health", "/status"}
 INTERNAL_HOSTS = {"localhost", "127.0.0.1", "::1", "api", "testserver"}
 
 
@@ -276,6 +276,15 @@ def telegram_recipients(audience: str = Query(...)) -> dict[str, Any]:
         rows = conn.execute("SELECT telegram_chat_id FROM users WHERE active AND role = ANY(%s) "
                             "AND telegram_chat_id IS NOT NULL ORDER BY id", (list(roles),)).fetchall()
     return {"chat_ids": [r[0] for r in rows]}
+
+
+@app.get("/status")
+def status() -> JSONResponse:
+    """Untuk monitor eksternal: DB, cost-gateway, heartbeat worker & bot. 503 bila ada yang gagal."""
+    from .status import collect
+    body = collect(dsn(), os.environ.get("COSTGW_URL"), os.environ.get("API_REDIS_URL"))
+    return JSONResponse(body, status_code=200 if body["status"] == "ok" else 503,
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/health")

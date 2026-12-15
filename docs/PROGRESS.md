@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **175 lolos** (10 `ara_common` + 165 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **182 lolos** (10 `ara_common` + 172 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -83,7 +83,11 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [ ] Cek koneksi private network worker → cost-gateway saat worker dibuat: uvicorn bind `0.0.0.0` = IPv4 saja. Bila DNS internal memberi IPv6, ganti ke gunicorn dengan dua bind (`-b 0.0.0.0:8100 -b [::]:8100`)
 - [ ] Uji `docker compose` + Caddy di server cloud panel
 - [ ] DNS: CNAME (Railway) atau A record (server) di Jagoan Hosting untuk `agentsales`, `hooks.agentsales`, `media.agentsales`
-- [ ] Monitor eksternal (§9)
+- [x] Monitor eksternal (§9): GitHub Actions `monitor.yml` tiap 10 menit → `ops/staging_check.py` (`/status` + webhook health; gagal dicek ulang 60 dtk → alert Telegram). Endpoint publik `/status` (api): DB, cost-gateway, heartbeat Redis worker & bot (> 10 menit = mati), 503 bila ada yang gagal, tanpa detail sensitif. Tes `test_status.py` (3)
+- [x] CI: `ci.yml` (setiap push/PR) — semua tes dengan PostgreSQL sungguhan + Redis service (debounce konkurensi), termasuk e2e bot → api → worker
+- [x] E2E staging: `e2e-staging.yml` (setelah CI sukses di main, harian, manual) — kesehatan + keamanan route publik (internal 404, /docs 404, webhook tanpa signature 401, verify token salah/benar)
+- [x] Backup otomatis (§5.2) `app/ops/backup.py`: pg_dump harian 02:00 WIB sebagai role baru `app_backup` (pg_read_all_data, baca saja), verifikasi `pg_restore --list`, unggah ke storage S3-compatible (staging: **bucket Railway `ara-backups`, Singapura**; produksi: service `backup` di compose → volume), rotasi 30 hari, gagal → notifikasi Telegram. Password tidak lewat argumen proses. Image memasang `postgresql-client-18` (PGDG). Backup bawaan Railway butuh plan Pro. Tes `test_backup.py` (4, termasuk restore roundtrip). Runbook: [`RUNBOOK.md`](RUNBOOK.md)
+- [ ] Set GitHub Secrets `TG_BOT_TOKEN`, `TG_CHAT_ID`, `META_VERIFY_TOKEN` (manual oleh user, lihat RUNBOOK §1)
 
 ### Sisa Fase 0 lainnya
 - [x] ig-gateway `tokens.py`: `ig_tokens` terenkripsi MultiFernet, `key_id` = sidik jari kunci aktif, tolak token kedaluwarsa/dicabut, `rotate_all` (rotasi tanpa downtime) (§4.4)
@@ -125,6 +129,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] `/brief <teks>` di Telegram → api `/internal/telegram/brief` (approver/admin) → tabel briefs → **worker** (`app/engine/worker.py`, polling DB tiap 5 dtk + `pg_try_advisory_lock`; *§8.3 menyebut arq — polling dipilih untuk MVP, tanpa infrastruktur antrean*) menjalankan pipeline; BLOCKED_BUDGET dicoba ulang tiap 10 menit
 - [x] Approval konten di Telegram (§5, §7) `app/telegram_bot/approval.py`: draf dikirim ke approver (isi diambil dari api = payload yang di-hash), tombol ✅ Setujui / ✏️ Revisi / ❌ Tolak; Setujui & Tolak minta konfirmasi; Revisi → catatan diketik → REVISION → worker menulis ulang dengan catatan approver → approval baru. api `/internal/telegram/approval/decide`: approver aktif + prefix hash cocok (tombol lama/palsu ditolak) + **HMAC isi diverifikasi ulang** (DB diubah → PAYLOAD_TAMPERED) + `audit_log`. Worker: APPROVED → content SCHEDULED, REJECTED → REJECTED. Tes `test_content_flow.py` (5, end-to-end bot→api→worker dengan trigger DB)
 - [x] Edit & Approve: tombol 📝 → ketik teks → pratinjau → ✅ Kirim teks ini. api `/internal/telegram/approval/edit-approve` dalam satu transaksi: approval lama → SUPERSEDED, approval BARU APPROVED (`edited_by_human`, `supersedes_approval_id`, hash baru dari teks persis), cek klaim terlarang brand, audit old/new hash. Worker: caption = teks yang disetujui. Tes +1
+- [x] **Knowledge asli** (2026-12-15): `knowledge/01–07` dari crawl aratechnology.id (7 halaman) + `knowledge/sources/Portfolio_Aratech.pdf` — profil, layanan, 13 produk/portofolio, kompetensi & penelitian, harga publik (Corevo, training), kontak, aturan konten. Prompt `content-v2` (harga hanya bila ada di knowledge, persis). Brand di DB staging: suara & klaim terlarang asli. Data meragukan (alamat Thamrin vs Sudirman, harga promo, logo klien) ditandai di `knowledge/README.md`
 - [ ] Foto lampiran brief → storage (key = hash isi)
 - [ ] ig-gateway publish (write-ahead container, kuota, refresh token, cek `knowledge_version`), route media presigned
 - [ ] `STALE` untuk pending & scheduled

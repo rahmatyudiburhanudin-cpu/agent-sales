@@ -2,7 +2,7 @@
 
     DATABASE_URL=<dsn admin> DB_PASSWORD_APP_API=... python -m app.db.bootstrap
 
-User login (app_api, app_worker, app_costgw, app_iggw, app_retention) dibuat/di-update passwordnya
+User login (app_api, app_worker, app_costgw, app_iggw, app_retention, app_backup) dibuat/di-update passwordnya
 hanya bila env DB_PASSWORD_<USER> tersedia. Setiap service lalu terhubung dengan user miliknya sendiri.
 """
 from __future__ import annotations
@@ -21,6 +21,8 @@ LOGIN_ROLES = {
     "app_costgw": "costgw_role",
     "app_iggw": "iggw_role",
     "app_retention": "retention_role",
+    # backup: hanya baca semua data (PG14+), tidak bisa menulis apa pun
+    "app_backup": "pg_read_all_data",
 }
 
 

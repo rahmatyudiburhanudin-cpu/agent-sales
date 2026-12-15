@@ -1,0 +1,35 @@
+name: E2E staging
+
+# Uji staging yang sedang jalan: kesehatan + keamanan route publik + verifikasi webhook Meta.
+# Otomatis setelah CI di main sukses (beri waktu Railway men-deploy), harian, atau manual.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "0 1 * * *"          # 08:00 WIB
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tunggu deploy Railway selesai
+        if: ${{ github.event_name == 'workflow_run' }}
+        run: sleep 240
+      - name: Smoke + keamanan staging
+        env:
+          STAGING_API_URL: ${{ vars.STAGING_API_URL }}
+          STAGING_WEBHOOK_URL: ${{ vars.STAGING_WEBHOOK_URL }}
+          META_VERIFY_TOKEN: ${{ secrets.META_VERIFY_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          RETRY_WAIT: "90"
+        run: python ops/staging_check.py --mode full
