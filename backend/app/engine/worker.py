@@ -131,6 +131,21 @@ def stale_content(ctx: Ctx) -> list[str]:
     return out
 
 
+def knowledge_sync_job(dsn: str, publisher: Publisher | None) -> bool:
+    """Knowledge ikut ter-deploy di image → catat versi (default material, §6.6). True bila sukses."""
+    try:
+        with psycopg.connect(dsn, autocommit=True) as c0:
+            r = kb_sync(c0)
+        log.info("kb sync: %s", r)
+        if r.get("changed") and r.get("stale", {}).get("content") and publisher is not None:
+            publisher.publish({"kind": "knowledge_updated", "audience": "admin", "version": r["version"],
+                               "stale_content": r["stale"]["content"]})
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("kb sync gagal (dicoba lagi 5 menit): %s", type(e).__name__)
+        return False
+
+
 def retention_job(dsn: str, publisher: Publisher | None) -> bool:
     """Retensi harian (§5.2) sebagai app_retention. Gagal → notifikasi admin; dicoba ulang oleh DailySchedule."""
     from .retention import run_scheduled
@@ -165,15 +180,7 @@ def main() -> None:  # pragma: no cover - loop proses
     retention = DailySchedule(int(os.environ.get("RETENTION_HOUR", "3"))) if retention_dsn else None
     if retention is None:
         log.warning("RETENTION_DATABASE_URL tidak diset: retensi harian NONAKTIF")
-    try:  # knowledge ikut ter-deploy di image → catat versi; default material (§6.6)
-        with psycopg.connect(os.environ["WORKER_DATABASE_URL"], autocommit=True) as c0:
-            r = kb_sync(c0)
-        log.info("kb sync: %s", r)
-        if r.get("changed") and r.get("stale", {}).get("content") and publisher is not None:
-            publisher.publish({"kind": "knowledge_updated", "audience": "admin", "version": r["version"],
-                               "stale_content": r["stale"]["content"]})
-    except Exception as e:  # noqa: BLE001
-        log.warning("kb sync gagal: %s", type(e).__name__)
+    kb_next = 0.0  # kb sync: saat start, lalu dicoba ulang tiap 5 menit sampai berhasil (migrasi bisa belum jalan)
     log.info("worker konten aktif")
     while True:
         try:
@@ -181,6 +188,8 @@ def main() -> None:  # pragma: no cover - loop proses
                 ctx = make_ctx(conn, llm, publisher)
                 while True:
                     done = tick(ctx)
+                    if kb_next is not None and time.time() >= kb_next:
+                        kb_next = None if knowledge_sync_job(os.environ["WORKER_DATABASE_URL"], publisher)                             else time.time() + 300
                     now = datetime.now(WIB)
                     if retention is not None and retention.due(now):
                         retention.record(now, retention_job(retention_dsn, publisher))

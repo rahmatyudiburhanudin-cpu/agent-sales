@@ -85,3 +85,8 @@ def test_minor_change_does_not_stale(wconn, db, tmp_path):
     (d / "01-profil.md").write_text("Profil ARA.", encoding="utf-8")
     assert sync(wconn, directory=d, minor=True)["stale"] == {"approvals": 0, "content": 0}
     assert db.execute("SELECT status FROM content_items").fetchone()[0] == "AWAITING_APPROVAL"
+
+
+def test_knowledge_sync_job_reports_failure(pg_cluster):
+    from app.engine.worker import knowledge_sync_job
+    assert knowledge_sync_job("host=127.0.0.1 port=1 dbname=x user=x", None) is False
