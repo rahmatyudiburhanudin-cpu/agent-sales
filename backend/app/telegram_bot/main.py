@@ -74,6 +74,14 @@ class ApiClient:
         return await self._post("/internal/telegram/budget-limit", {
             "telegram_user_id": telegram_user_id, "scope": scope, "limit_idr": limit_idr})
 
+    async def set_markup(self, telegram_user_id: int, value) -> dict:
+        return await self._post("/internal/telegram/fx-markup", {"telegram_user_id": telegram_user_id,
+                                                                 "value": str(value)})
+
+    async def adjust(self, telegram_user_id: int, service: str, amount_usd, note: str) -> dict:
+        return await self._post("/internal/telegram/adjustment", {
+            "telegram_user_id": telegram_user_id, "service": service, "amount_usd": str(amount_usd), "note": note})
+
     async def brief(self, telegram_user_id: int, text: str, image_keys: list[str] | None = None) -> dict:
         return await self._post("/internal/telegram/brief", {
             "telegram_user_id": telegram_user_id, "text": text, "image_keys": image_keys or []})
@@ -331,6 +339,17 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
 
     application.add_error_handler(on_error)
     private = filters.ChatType.PRIVATE
+    def admin_cmd(fn):
+        async def _h(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            if update.effective_user is None or update.effective_message is None:
+                return
+            await update.effective_message.reply_text(
+                await fn(api, update.effective_user.id, list(context.args or [])))
+        return _h
+
+    from .admin_cmds import adjust_cmd, markup_cmd
+    application.add_handler(CommandHandler("markup", admin_cmd(markup_cmd), filters=private))
+    application.add_handler(CommandHandler("adjust", admin_cmd(adjust_cmd), filters=private))
     application.add_handler(CommandHandler("brief", brief, filters=private))
     application.add_handler(CommandHandler("batal", cancel, filters=private))
     application.add_handler(CallbackQueryHandler(approval_button, pattern=r"^(apv|apd)\|"))

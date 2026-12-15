@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import hmac
+from decimal import Decimal
 from contextlib import asynccontextmanager
 import logging
 import os
@@ -27,11 +28,11 @@ from app.core.db import pooled
 from app.core.secrets import get_secret
 
 from . import budget
-from .admin import InvalidBudget, set_budget_limit
+from .admin import InvalidBudget, record_adjustment, set_budget_limit, set_fx_markup, set_price
 from .alerts import check_budget_alerts, check_estimate
 from .llm import AgentConfig, ModelRefused, OutputTruncated, ProviderBalanceExhausted, call_claude
 from .llm_openai import call_openai_compatible
-from .money import StaleFxError
+from .money import StaleFxError, current_fx_markup
 from .pricing import PriceNotConfigured
 
 @asynccontextmanager
@@ -142,6 +143,53 @@ def admin_budget_limit(req: BudgetLimitRequest) -> dict[str, Any]:
         return result
 
 
+class MarkupRequest(BaseModel):
+    value: Decimal
+    admin_user_id: int
+
+
+class PriceRequest(BaseModel):
+    service: str
+    model: str
+    unit: str
+    unit_basis: str
+    price_usd: Decimal
+    admin_user_id: int
+
+
+class AdjustmentRequest(BaseModel):
+    service: str
+    amount_usd: Decimal
+    note: str = Field(min_length=1, max_length=500)
+    admin_user_id: int
+
+
+def _admin_call(fn, **kw) -> dict[str, Any]:
+    with pooled(dsn(), autocommit=True) as conn:
+        try:
+            return fn(conn, **kw)
+        except (InvalidBudget, StaleFxError) as e:
+            raise HTTPException(422, {"error": "INVALID", "detail": str(e)})
+
+
+@app.post("/v1/admin/fx-markup", dependencies=[Depends(require_admin_token)])
+def admin_fx_markup(req: MarkupRequest) -> dict[str, Any]:
+    return _admin_call(set_fx_markup, value=req.value, admin_user_id=req.admin_user_id)
+
+
+@app.post("/v1/admin/price", dependencies=[Depends(require_admin_token)])
+def admin_price(req: PriceRequest) -> dict[str, Any]:
+    return _admin_call(set_price, **req.model_dump())
+
+
+@app.post("/v1/admin/adjustment", dependencies=[Depends(require_admin_token)])
+def admin_adjustment(req: AdjustmentRequest) -> dict[str, Any]:
+    out = _admin_call(record_adjustment, **req.model_dump())
+    with pooled(dsn(), autocommit=True) as conn:
+        _alerts(conn)  # adjustment bisa melewati ambang 80%/100%
+    return out
+
+
 @app.post("/v1/llm/complete", dependencies=[Depends(require_token)])
 def complete(req: CompleteRequest) -> dict[str, Any]:
     ids = dict(run_id=req.run_id, step_id=req.step_id, lead_id=req.lead_id, content_id=req.content_id)
@@ -152,11 +200,13 @@ def complete(req: CompleteRequest) -> dict[str, Any]:
         try:
             if agent.provider == "claude":
                 client = anthropic.Anthropic(api_key=get_secret("anthropic_api_key"))
-                out = call_claude(conn, client, agent, system=req.system, messages=req.messages, **ids)
+                out = call_claude(conn, client, agent, system=req.system, messages=req.messages,
+                                  fx_markup=current_fx_markup(conn), **ids)
             else:
                 client = openai.OpenAI(api_key=get_secret("deepseek_api_key"),
                                        base_url=os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"))
-                out = call_openai_compatible(conn, client, agent, system=req.system, messages=req.messages, **ids)
+                out = call_openai_compatible(conn, client, agent, system=req.system, messages=req.messages,
+                                             fx_markup=current_fx_markup(conn), **ids)
         except budget.ProviderNotAllowed as e:
             raise HTTPException(403, {"error": "PROVIDER_NOT_ALLOWED", "detail": str(e)})
         except budget.BudgetExceeded as e:

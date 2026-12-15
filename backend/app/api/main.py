@@ -13,6 +13,7 @@ Dashboard (login, approvals, leads) menyusul di Fase 1–2.
 from __future__ import annotations
 
 import hmac
+from decimal import Decimal
 import json
 import os
 from typing import Any
@@ -101,16 +102,15 @@ class BudgetLimitBody(BaseModel):
     limit_idr: int
 
 
-@app.post("/internal/telegram/budget-limit", dependencies=[Depends(require_service_token)])
-def telegram_budget_limit(body: BudgetLimitBody) -> dict[str, Any]:
-    """Hanya admin. Penulisan dilakukan cost-gateway (api tidak punya hak tulis budgets)."""
+def _costgw_admin(telegram_user_id: int, action: str, path: str, body: dict) -> dict[str, Any]:
+    """Hanya admin. Penulisan biaya/budget dilakukan cost-gateway (api tidak punya hak tulis ledger/budget)."""
     with pooled(dsn(), autocommit=True) as conn:
-        user = _telegram_user(conn, body.telegram_user_id, "budget_limit")
+        user = _telegram_user(conn, telegram_user_id, action)
     if user["role"] != "admin":
         raise HTTPException(status_code=403, detail={"error": "FORBIDDEN_ROLE"})
     try:
-        r = httpx.post(os.environ.get("COSTGW_URL", "http://localhost:8100") + "/v1/admin/budget-limit",
-                       json={"scope": body.scope, "limit_idr": body.limit_idr, "admin_user_id": user["id"]},
+        r = httpx.post(os.environ.get("COSTGW_URL", "http://localhost:8100") + path,
+                       json={**body, "admin_user_id": user["id"]},
                        headers={"Authorization": f"Bearer {get_secret('costgw_admin_token')}"}, timeout=15)
     except httpx.HTTPError as e:
         raise HTTPException(status_code=503, detail={"error": "COSTGW_UNAVAILABLE", "detail": type(e).__name__})
@@ -119,6 +119,35 @@ def telegram_budget_limit(body: BudgetLimitBody) -> dict[str, Any]:
         raise HTTPException(status_code=r.status_code if r.status_code < 500 else 502,
                             detail=detail if isinstance(detail, dict) else {"error": "COSTGW_ERROR"})
     return r.json()
+
+
+@app.post("/internal/telegram/budget-limit", dependencies=[Depends(require_service_token)])
+def telegram_budget_limit(body: BudgetLimitBody) -> dict[str, Any]:
+    return _costgw_admin(body.telegram_user_id, "budget_limit", "/v1/admin/budget-limit",
+                         {"scope": body.scope, "limit_idr": body.limit_idr})
+
+
+class MarkupBody(BaseModel):
+    telegram_user_id: int
+    value: Decimal
+
+
+@app.post("/internal/telegram/fx-markup", dependencies=[Depends(require_service_token)])
+def telegram_fx_markup(body: MarkupBody) -> dict[str, Any]:
+    return _costgw_admin(body.telegram_user_id, "fx_markup", "/v1/admin/fx-markup", {"value": str(body.value)})
+
+
+class AdjustmentBody(BaseModel):
+    telegram_user_id: int
+    service: str
+    amount_usd: Decimal
+    note: str = Field(min_length=1, max_length=500)
+
+
+@app.post("/internal/telegram/adjustment", dependencies=[Depends(require_service_token)])
+def telegram_adjustment(body: AdjustmentBody) -> dict[str, Any]:
+    return _costgw_admin(body.telegram_user_id, "adjustment", "/v1/admin/adjustment",
+                         {"service": body.service, "amount_usd": str(body.amount_usd), "note": body.note})
 
 
 APPROVER_ROLES = ("admin", "approver")

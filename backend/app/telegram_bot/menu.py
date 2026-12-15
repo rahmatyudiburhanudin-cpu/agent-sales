@@ -54,6 +54,10 @@ Tanda ⚠️ = sudah 80%, ⛔ = habis (panggilan AI di scope itu ditolak otomati
 ⚙️ Ubah limit  (/setlimit) — khusus admin
 Mengatur batas budget per bulan. Lewat tombol: pilih scope → pilih nominal → konfirmasi. Atau ketik langsung, mis. /setlimit total 500rb (format: 500000, 500rb, 1jt, 1,5jt). Setiap perubahan tercatat di audit log.
 
+🧾 Perintah admin biaya
+• /markup 3% — ubah markup kurs USD→IDR (maks 20%)
+• /adjust <claude|deepseek> <USD> <catatan> — catat selisih tagihan provider (rekonsiliasi)
+
 🔒 Keamanan
 Hanya akun Telegram yang didaftarkan admin yang bisa memakai bot. Akun lain ditolak dan percobaannya dicatat.
 

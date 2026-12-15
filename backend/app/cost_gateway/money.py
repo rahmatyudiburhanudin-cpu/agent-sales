@@ -50,5 +50,11 @@ def latest_fx(conn: psycopg.Connection, on: date | None = None) -> Decimal:
     return Decimal(rate)
 
 
+def current_fx_markup(conn: psycopg.Connection) -> Decimal:
+    """Markup kurs dari tabel cost_settings (diubah admin); default 0,03 bila belum ada."""
+    row = conn.execute("SELECT value FROM cost_settings WHERE key = 'fx_markup'").fetchone()
+    return Decimal(row[0]) if row else DEFAULT_FX_MARKUP
+
+
 def ceil_div(a: int, b: Decimal) -> int:
     return math.ceil(Decimal(a) / b)

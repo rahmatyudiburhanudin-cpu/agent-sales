@@ -6,6 +6,7 @@ alert 80%/100% di-reset bila pemakaian sudah di bawah ambang limit baru, dan dic
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from typing import Any
 
 import psycopg
@@ -47,3 +48,77 @@ def set_budget_limit(conn: psycopg.Connection, *, scope: str, limit_idr: int, ad
                      (f"user:{admin_user_id}", bid,
                       json.dumps({"scope": scope, "period": period, "old_limit_idr": old, "new_limit_idr": limit_idr})))
     return {"scope": scope, "period": period, "old_limit_idr": old, "limit_idr": limit_idr, "used_idr": used}
+
+
+# ------------------------------------------------------------------ markup kurs, harga, adjustment (§6.2, §6.9)
+MAX_FX_MARKUP = Decimal("0.20")
+MAX_ADJUSTMENT_USD = Decimal("1000")
+SERVICES = ("claude", "deepseek", "seedance")
+UNITS = ("input_token", "output_token", "cache_read", "cache_write", "image", "video_token", "second")
+
+
+def _audit(conn: psycopg.Connection, admin_user_id: int, action: str, subject_type: str, subject_id, data: dict) -> None:
+    conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) VALUES (%s,%s,%s,%s,%s)",
+                 (f"user:{admin_user_id}", action, subject_type, subject_id, json.dumps(data, default=str)))
+
+
+def set_fx_markup(conn: psycopg.Connection, *, value: Decimal, admin_user_id: int) -> dict[str, Any]:
+    value = Decimal(value)
+    if not Decimal(0) <= value <= MAX_FX_MARKUP:
+        raise InvalidBudget(f"markup harus 0 – {MAX_FX_MARKUP} (0–20%)")
+    with conn.transaction():
+        old = conn.execute("SELECT value FROM cost_settings WHERE key = 'fx_markup' FOR UPDATE").fetchone()
+        conn.execute("INSERT INTO cost_settings (key, value) VALUES ('fx_markup', %s) ON CONFLICT (key) DO UPDATE "
+                     "SET value = EXCLUDED.value, updated_at = now()", (value,))
+        _audit(conn, admin_user_id, "fx_markup_set", "cost_settings", None,
+               {"old": old[0] if old else None, "new": value})
+    return {"old": str(old[0]) if old else None, "fx_markup": str(value)}
+
+
+def set_price(conn: psycopg.Connection, *, service: str, model: str, unit: str, unit_basis: str, price_usd: Decimal,
+              admin_user_id: int, variant: str = "") -> dict[str, Any]:
+    """Tarif baru berlaku sekarang; tarif lama ditutup (effective_to) — riwayat tetap ada untuk audit biaya."""
+    if service not in SERVICES or unit not in UNITS or unit_basis not in ("per_unit", "per_1m"):
+        raise InvalidBudget("service/unit/unit_basis tidak dikenal")
+    price_usd = Decimal(price_usd)
+    if price_usd < 0 or price_usd > 1000:
+        raise InvalidBudget("harga tidak masuk akal")
+    with conn.transaction():
+        old = conn.execute("UPDATE price_rates SET effective_to = now() WHERE service=%s AND model=%s AND unit=%s "
+                           "AND variant=%s AND effective_to IS NULL RETURNING price_usd, unit_basis",
+                           (service, model, unit, variant)).fetchone()
+        rid = conn.execute("INSERT INTO price_rates (service, model, unit, unit_basis, variant, price_usd, effective_from) "
+                           "VALUES (%s,%s,%s,%s,%s,%s, now()) RETURNING id",
+                           (service, model, unit, unit_basis, variant, price_usd)).fetchone()[0]
+        _audit(conn, admin_user_id, "price_set", "price_rates", rid,
+               {"service": service, "model": model, "unit": unit, "old": old, "new": [price_usd, unit_basis]})
+    return {"id": rid, "old": [str(old[0]), old[1]] if old else None, "price_usd": str(price_usd)}
+
+
+def record_adjustment(conn: psycopg.Connection, *, service: str, amount_usd: Decimal, note: str,
+                      admin_user_id: int) -> dict[str, Any]:
+    """Selisih rekonsiliasi provider (§6.9): usage_events kind=adjustment, attribution=unattributed, ikut
+    menambah spent budget total & service periode berjalan (kunci FOR UPDATE ORDER BY lock_rank)."""
+    from .money import current_fx_markup, latest_fx, usd_to_idr
+    if service not in SERVICES:
+        raise InvalidBudget(f"service tidak dikenal: {service}")
+    amount_usd = Decimal(amount_usd)
+    if amount_usd == 0 or abs(amount_usd) > MAX_ADJUSTMENT_USD:
+        raise InvalidBudget(f"nominal harus ≠ 0 dan ≤ ${MAX_ADJUSTMENT_USD}")
+    if not note.strip():
+        raise InvalidBudget("catatan wajib diisi (sumber selisih)")
+    with conn.transaction():
+        fx, markup = latest_fx(conn), current_fx_markup(conn)
+        idr = usd_to_idr(abs(amount_usd), fx, markup) * (1 if amount_usd > 0 else -1)
+        ids = [r[0] for r in conn.execute("SELECT id FROM budgets WHERE period = %s AND scope = ANY(%s) "
+                                          "ORDER BY lock_rank FOR UPDATE",
+                                          (period_of(), ["total", service])).fetchall()]
+        for bid in ids:
+            conn.execute("UPDATE budgets SET spent_idr = spent_idr + %s WHERE id = %s", (idr, bid))
+        eid = conn.execute(
+            "INSERT INTO usage_events (kind, attribution, service, model, cost_usd, fx_rate, fx_markup, cost_idr) "
+            "VALUES ('adjustment', 'unattributed', %s, 'rekonsiliasi', %s, %s, %s, %s) RETURNING id",
+            (service, amount_usd, fx, markup, idr)).fetchone()[0]
+        _audit(conn, admin_user_id, "usage_adjustment", "usage_event", eid,
+               {"service": service, "amount_usd": amount_usd, "cost_idr": idr, "note": note.strip()[:200]})
+    return {"usage_event_id": eid, "cost_idr": idr, "budgets_updated": len(ids)}
