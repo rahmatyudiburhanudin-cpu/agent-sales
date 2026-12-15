@@ -41,6 +41,9 @@ def format_cost(s: dict[str, Any]) -> str:
     section("Hari ini per layanan:", s["today_by_service"])
     section("Bulan ini per layanan:", s["month_by_service"])
     section("Bulan ini per agent:", s["month_by_agent"])
+    if s.get("balances"):
+        lines.extend(["", "Estimasi saldo provider (top-up − pemakaian):"])
+        lines += [f"  {b['service']}: ${b['balance_usd']}" for b in s["balances"]]
     if s.get("fx"):
         lines.extend(["", f"Kurs: {s['fx']['usd_idr']} per USD ({s['fx']['date']}, sebelum markup)"])
     return "\n".join(lines)

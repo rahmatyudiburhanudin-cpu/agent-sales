@@ -57,6 +57,7 @@ Mengatur batas budget per bulan. Lewat tombol: pilih scope → pilih nominal →
 🧾 Perintah admin biaya
 • /markup 3% — ubah markup kurs USD→IDR (maks 20%)
 • /adjust <claude|deepseek> <USD> <catatan> — catat selisih tagihan provider (rekonsiliasi)
+• /topup <claude|deepseek> <USD> <Rp> [ref] — catat top-up kredit (dasar estimasi saldo & alert saldo menipis)
 
 🔒 Keamanan
 Hanya akun Telegram yang didaftarkan admin yang bisa memakai bot. Akun lain ditolak dan percobaannya dicatat.

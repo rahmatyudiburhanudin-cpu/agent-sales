@@ -78,6 +78,11 @@ class ApiClient:
         return await self._post("/internal/telegram/fx-markup", {"telegram_user_id": telegram_user_id,
                                                                  "value": str(value)})
 
+    async def topup(self, telegram_user_id: int, service: str, amount_usd, amount_idr: int, reference: str) -> dict:
+        return await self._post("/internal/telegram/topup", {
+            "telegram_user_id": telegram_user_id, "service": service, "amount_usd": str(amount_usd),
+            "amount_idr": amount_idr, "reference": reference})
+
     async def adjust(self, telegram_user_id: int, service: str, amount_usd, note: str) -> dict:
         return await self._post("/internal/telegram/adjustment", {
             "telegram_user_id": telegram_user_id, "service": service, "amount_usd": str(amount_usd), "note": note})
@@ -347,9 +352,10 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
                 await fn(api, update.effective_user.id, list(context.args or [])))
         return _h
 
-    from .admin_cmds import adjust_cmd, markup_cmd
+    from .admin_cmds import adjust_cmd, markup_cmd, topup_cmd
     application.add_handler(CommandHandler("markup", admin_cmd(markup_cmd), filters=private))
     application.add_handler(CommandHandler("adjust", admin_cmd(adjust_cmd), filters=private))
+    application.add_handler(CommandHandler("topup", admin_cmd(topup_cmd), filters=private))
     application.add_handler(CommandHandler("brief", brief, filters=private))
     application.add_handler(CommandHandler("batal", cancel, filters=private))
     application.add_handler(CallbackQueryHandler(approval_button, pattern=r"^(apv|apd)\|"))

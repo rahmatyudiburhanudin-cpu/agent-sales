@@ -21,6 +21,14 @@ def _group(conn: psycopg.Connection, column: str, since: str) -> list[dict[str, 
     return [{"key": k, "calls": n, "cost_idr": int(idr), "cost_usd": str(usd)} for k, n, idr, usd in rows]
 
 
+def _balances(conn: psycopg.Connection) -> list[dict[str, Any]]:
+    """Estimasi saldo prepaid: total top-up − total pemakaian (USD), hanya service yang punya catatan top-up."""
+    rows = conn.execute(
+        "SELECT t.service, t.topup - coalesce((SELECT sum(cost_usd) FROM usage_events u WHERE u.service = t.service), 0) "
+        "FROM (SELECT service, sum(amount_usd) topup FROM credit_topups GROUP BY service) t ORDER BY 1").fetchall()
+    return [{"service": sv, "balance_usd": str(round(b, 2))} for sv, b in rows]
+
+
 def cost_summary(conn: psycopg.Connection) -> dict[str, Any]:
     period = period_of()
     budgets = [
@@ -37,4 +45,5 @@ def cost_summary(conn: psycopg.Connection) -> dict[str, Any]:
         "month_by_service": _group(conn, "service", _MONTH),
         "month_by_agent": _group(conn, "agent", _MONTH),
         "fx": {"date": fx[0].isoformat(), "usd_idr": str(fx[1])} if fx else None,
+        "balances": _balances(conn),
     }

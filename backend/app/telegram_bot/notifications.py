@@ -64,6 +64,14 @@ def format_notification(ev: dict[str, Any]) -> str | None:
     if ev.get("kind") == "retention_failed":
         return (f"🚨 Retensi data harian GAGAL: {ev.get('reason', '-')}\n"
                 "Data customer lama belum dianonimkan hari ini; dicoba ulang otomatis. Cek log worker.")
+    if ev.get("kind") == "provider_low_balance":
+        days = f", ±{ev['days_left']} hari lagi" if ev.get("days_left") is not None else ""
+        return (f"⚠️ Saldo {ev['service']} menipis: estimasi ${ev['balance_usd']}{days}.\n"
+                "Bila saldo habis, API provider berhenti walau budget internal masih ada (balasan lead ikut berhenti "
+                "bila Claude). Top-up di console provider lalu catat: /topup <service> <USD> <Rp> <referensi>")
+    if ev.get("kind") == "recon_mismatch":
+        d = "; ".join(f"{x['scope']}: budget Rp{x['budget_spent_idr']} vs ledger Rp{x['ledger_idr']}" for x in ev["diffs"])
+        return f"⚠️ Rekonsiliasi internal {ev['period']} tidak cocok: {d}. Cek log cost-gateway / adjustment terakhir."
     if ev.get("kind") == "backup_failed":
         return (f"🚨 Backup database GAGAL: {ev.get('reason', '-')}\n"
                 "Backup berikutnya dicoba besok. Cek log (proses backup) dan ruang storage; jalankan manual: "

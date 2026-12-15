@@ -122,3 +122,20 @@ def record_adjustment(conn: psycopg.Connection, *, service: str, amount_usd: Dec
         _audit(conn, admin_user_id, "usage_adjustment", "usage_event", eid,
                {"service": service, "amount_usd": amount_usd, "cost_idr": idr, "note": note.strip()[:200]})
     return {"usage_event_id": eid, "cost_idr": idr, "budgets_updated": len(ids)}
+
+
+def record_topup(conn: psycopg.Connection, *, service: str, amount_usd: Decimal, amount_idr: int, reference: str,
+                 admin_user_id: int) -> dict[str, Any]:
+    """Top-up kredit prepaid (§6.8) → dasar estimasi saldo provider & rekonsiliasi tagihan."""
+    if service not in SERVICES:
+        raise InvalidBudget(f"service tidak dikenal: {service}")
+    amount_usd = Decimal(amount_usd)
+    if not Decimal(0) < amount_usd <= Decimal(10_000) or not 0 < int(amount_idr) <= 200_000_000:
+        raise InvalidBudget("nominal top-up tidak masuk akal")
+    with conn.transaction():
+        tid = conn.execute("INSERT INTO credit_topups (service, amount_usd, amount_idr, paid_at, reference) "
+                           "VALUES (%s,%s,%s, now(), %s) RETURNING id",
+                           (service, amount_usd, int(amount_idr), reference[:100] or None)).fetchone()[0]
+        _audit(conn, admin_user_id, "credit_topup", "credit_topup", tid,
+               {"service": service, "amount_usd": amount_usd, "amount_idr": int(amount_idr)})
+    return {"id": tid, "service": service, "amount_usd": str(amount_usd), "amount_idr": int(amount_idr)}

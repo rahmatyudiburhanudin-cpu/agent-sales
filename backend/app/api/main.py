@@ -144,6 +144,21 @@ class AdjustmentBody(BaseModel):
     note: str = Field(min_length=1, max_length=500)
 
 
+class TopupBody(BaseModel):
+    telegram_user_id: int
+    service: str
+    amount_usd: Decimal
+    amount_idr: int
+    reference: str = Field(default="", max_length=100)
+
+
+@app.post("/internal/telegram/topup", dependencies=[Depends(require_service_token)])
+def telegram_topup(body: TopupBody) -> dict[str, Any]:
+    return _costgw_admin(body.telegram_user_id, "topup", "/v1/admin/topup",
+                         {"service": body.service, "amount_usd": str(body.amount_usd), "amount_idr": body.amount_idr,
+                          "reference": body.reference})
+
+
 @app.post("/internal/telegram/adjustment", dependencies=[Depends(require_service_token)])
 def telegram_adjustment(body: AdjustmentBody) -> dict[str, Any]:
     return _costgw_admin(body.telegram_user_id, "adjustment", "/v1/admin/adjustment",

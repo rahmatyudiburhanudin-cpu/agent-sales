@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **192 lolos** (10 `ara_common` + 182 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **202 lolos** (10 `ara_common` + 192 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -57,7 +57,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] Tes: reserve/settle, prioritas, **2 reservasi paralel → tepat 1 lolos**, pergantian bulan, HTTP, bootstrap
 - [x] Uji live via kenari (`qwen4-35b-a3b-uncensored`, data dummy): reserve → panggil → settle → ledger berhasil
 - [x] Cron di dalam cost-gateway (§6.2) `app/cost_gateway/cron.py`, thread latar tiap 60 dtk bila `COSTGW_CRON=1`, tiap job `pg_try_advisory_lock`: **sweeper** reservasi LLM kedaluwarsa → settle sebesar estimasi (expired/UNKNOWN, `stop_reason=expired_estimate`); **kurs harian** → `fx_rates` (sumber **ECB via Frankfurter** — **disetujui user 2026-12-14** sebagai pengganti JISDOR yang tidak punya API resmi; source dicatat); **kurs basi > 3 hari** → notifikasi (maks 1x/hari); **ringkasan mingguan** Senin 08:00 WIB → notifikasi admin. Dedupe lintas restart: tabel baru `cron_runs` (migrasi 0004). Tes `test_cost_gateway_cron.py` (6)
-- [ ] Cron cost-gateway lanjutan: cek saldo provider (Anthropic tanpa API saldo → dari `credit_topups` − pemakaian), rekonsiliasi malam
+- [x] Cron cost-gateway lanjutan: **estimasi saldo provider** (top-up − pemakaian; alert bila < $5 atau < 7 hari pemakaian, 1x/hari, pukul ≥ 09:00) + **rekonsiliasi internal malam** (§6.9: `budgets.spent_idr` = SUM ledger per scope; beda → alert, pukul ≥ 01:00). Top-up dicatat lewat `/topup <service> <USD> <Rp> [ref]` → `/v1/admin/topup` (credit_topups + audit). `/cost` menampilkan estimasi saldo. Tes +2. *Catatan: reservasi lintas bulan (31→1) bisa memicu selisih palsu sekali*
 - [x] Endpoint admin internal (§6.2), token admin terpisah, semua ke `audit_log`: `/v1/admin/budget-limit`, `/v1/admin/fx-markup` (tabel baru `cost_settings`, migrasi 0007; dipakai setiap panggilan LLM, maks 20%), `/v1/admin/price` (tarif lama ditutup, riwayat tetap), `/v1/admin/adjustment` (§6.9: usage_events kind=adjustment/unattributed + spent budget total & service, kunci ORDER BY lock_rank; catatan wajib). Telegram admin: `/markup 3%`, `/adjust <claude|deepseek> <USD> <catatan>`. CLI harga: `python -m app.cost_gateway.admin_cli prices|price ...`. Tes `test_cost_admin.py` (5)
 - [x] Alert estimasi meleset > 3x / < 1/3 (§6.3) `check_estimate` di `alerts.py`, maks 1x/hari/agent. **Catatan desain:** yang dibandingkan token INPUT (aktual vs `est_input_tokens`), bukan biaya — estimasi biaya memakai `max_tokens` untuk output sehingga rasio biaya hampir selalu < 1/3 (spam), dan salah unit `price_rates` tidak terlihat dari rasio biaya karena tarifnya sama. Tes +1
 - [x] Kirim notifikasi ke stream `notifications` (§6.7) — alert budget (lihat Sisa Fase 0)

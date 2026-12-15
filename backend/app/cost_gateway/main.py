@@ -28,7 +28,7 @@ from app.core.db import pooled
 from app.core.secrets import get_secret
 
 from . import budget
-from .admin import InvalidBudget, record_adjustment, set_budget_limit, set_fx_markup, set_price
+from .admin import InvalidBudget, record_adjustment, record_topup, set_budget_limit, set_fx_markup, set_price
 from .alerts import check_budget_alerts, check_estimate
 from .llm import AgentConfig, ModelRefused, OutputTruncated, ProviderBalanceExhausted, call_claude
 from .llm_openai import call_openai_compatible
@@ -180,6 +180,19 @@ def admin_fx_markup(req: MarkupRequest) -> dict[str, Any]:
 @app.post("/v1/admin/price", dependencies=[Depends(require_admin_token)])
 def admin_price(req: PriceRequest) -> dict[str, Any]:
     return _admin_call(set_price, **req.model_dump())
+
+
+class TopupRequest(BaseModel):
+    service: str
+    amount_usd: Decimal
+    amount_idr: int
+    reference: str = Field(default="", max_length=100)
+    admin_user_id: int
+
+
+@app.post("/v1/admin/topup", dependencies=[Depends(require_admin_token)])
+def admin_topup(req: TopupRequest) -> dict[str, Any]:
+    return _admin_call(record_topup, **req.model_dump())
 
 
 @app.post("/v1/admin/adjustment", dependencies=[Depends(require_admin_token)])

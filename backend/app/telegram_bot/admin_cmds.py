@@ -12,6 +12,8 @@ if TYPE_CHECKING:
     from .main import ApiClient
 
 MARKUP_HELP = "Format: /markup <persen>  — contoh: /markup 3%  atau  /markup 3  (= 3%, maks 20%)"
+TOPUP_HELP = ("Format: /topup <claude|deepseek> <USD> <Rupiah dibayar> [referensi]\n"
+              "Contoh: /topup claude 20 340000 INV-2026-12-15")
 ADJUST_HELP = ("Format: /adjust <claude|deepseek> <USD> <catatan>\n"
                "Contoh: /adjust deepseek 0.25 selisih console DeepSeek minggu 51\n"
                "Nilai negatif untuk koreksi turun, mis. /adjust claude -0.10 kelebihan catat")
@@ -71,3 +73,19 @@ async def adjust_cmd(api: "ApiClient", tg: int, args: list[str]) -> str:
     sign = "+" if r["cost_idr"] >= 0 else "−"
     return (f"✅ Adjustment {args[0].lower()} ${amount} ({sign}{rupiah(abs(r['cost_idr']))}) dicatat di ledger.\n"
             f"Budget total & {args[0].lower()} bulan ini ikut disesuaikan. Cek: /cost")
+
+
+async def topup_cmd(api: "ApiClient", tg: int, args: list[str]) -> str:
+    if len(args) < 3 or args[0].lower() not in ("claude", "deepseek"):
+        return TOPUP_HELP
+    try:
+        usd = Decimal(args[1].replace(",", "."))
+        idr = int(args[2].replace(".", "").replace(",", ""))
+    except (InvalidOperation, ValueError):
+        return TOPUP_HELP
+    try:
+        await api.topup(tg, args[0].lower(), usd, idr, " ".join(args[3:]))
+    except Exception as e:  # noqa: BLE001
+        return _err(e, tg)
+    return (f"✅ Top-up {args[0].lower()} ${usd} ({rupiah(idr)}) dicatat. "
+            "Estimasi saldo terlihat di /cost; alert dikirim bila saldo menipis.")
