@@ -29,6 +29,7 @@ class LLMReply:
     text: str
     usage_event_id: int | None
     cost_usd: str
+    cost_idr: int | None = None
 
 
 class CostGatewayClient:
@@ -45,7 +46,7 @@ class CostGatewayClient:
             raise LLMUnavailable(f"cost-gateway tidak bisa dihubungi: {type(e).__name__}") from e
         if r.status_code == 200:
             d = r.json()
-            return LLMReply(d["text"], d.get("usage_event_id"), d.get("cost_usd", "0"))
+            return LLMReply(d["text"], d.get("usage_event_id"), d.get("cost_usd", "0"), d.get("cost_idr"))
         try:
             detail = r.json().get("detail")
         except ValueError:

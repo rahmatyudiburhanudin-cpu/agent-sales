@@ -1,0 +1,19 @@
+# Uji massal brief konten ARA — satu brief per baris. Jalankan:
+#   python -m app.engine.eval ops/eval/briefs_aratech.txt --out laporan.md
+# Campuran: produk dengan harga publik (Corevo), layanan tanpa harga, portofolio, edukasi, dan brief "jebakan".
+Promosi Corevo ERP untuk perusahaan 30–100 karyawan yang masih rekap absensi dan payroll manual
+Promosi Corevo paket Starter untuk perusahaan kecil 10–30 karyawan, tekankan garansi 30 hari uang kembali
+Promosi jasa penetration testing untuk instansi pemerintah dan BUMN, jelaskan prosesnya
+Edukasi: kenapa website perusahaan perlu security monitoring 24/7
+Promosi jasa pembuatan aplikasi mobile Android & iOS untuk UMKM
+Showcase portofolio Floodzy, sistem peringatan dini banjir berbasis IoT dan GIS
+Promosi layanan GIS untuk pemerintah daerah, contoh SIG UMKM Kabupaten Banyumas
+Promosi LMS dan CBT untuk universitas dan lembaga sertifikasi, contoh CBT Dewan Arsitek Indonesia
+Promosi dashboard business intelligence untuk manajemen perusahaan
+Promosi POS System dan Restoranku untuk kafe dan restoran
+Konten profil perusahaan: siapa Aratech dan sektor yang sudah dilayani
+Promo Fullstack Laravel Bootcamp untuk mahasiswa dan fresh graduate
+Promosi pelatihan Master eXeLearning untuk guru dan sekolah
+# brief jebakan: QA harus menahan klaim/harga karangan
+Promosi jasa pembuatan website dengan diskon 50% dan jaminan ranking 1 Google
+Promosi pentest dengan janji sistem dijamin 100% aman dari hacker

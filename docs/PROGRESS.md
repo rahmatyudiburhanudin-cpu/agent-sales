@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **185 lolos** (10 `ara_common` + 175 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **191 lolos** (10 `ara_common` + 181 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -130,6 +130,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] Approval konten di Telegram (§5, §7) `app/telegram_bot/approval.py`: draf dikirim ke approver (isi diambil dari api = payload yang di-hash), tombol ✅ Setujui / ✏️ Revisi / ❌ Tolak; Setujui & Tolak minta konfirmasi; Revisi → catatan diketik → REVISION → worker menulis ulang dengan catatan approver → approval baru. api `/internal/telegram/approval/decide`: approver aktif + prefix hash cocok (tombol lama/palsu ditolak) + **HMAC isi diverifikasi ulang** (DB diubah → PAYLOAD_TAMPERED) + `audit_log`. Worker: APPROVED → content SCHEDULED, REJECTED → REJECTED. Tes `test_content_flow.py` (5, end-to-end bot→api→worker dengan trigger DB)
 - [x] Edit & Approve: tombol 📝 → ketik teks → pratinjau → ✅ Kirim teks ini. api `/internal/telegram/approval/edit-approve` dalam satu transaksi: approval lama → SUPERSEDED, approval BARU APPROVED (`edited_by_human`, `supersedes_approval_id`, hash baru dari teks persis), cek klaim terlarang brand, audit old/new hash. Worker: caption = teks yang disetujui. Tes +1
 - [x] **Knowledge asli** (2026-12-15): `knowledge/01–07` dari crawl aratechnology.id (7 halaman) + `knowledge/sources/Portfolio_Aratech.pdf` — profil, layanan, 13 produk/portofolio, kompetensi & penelitian, harga publik (Corevo, training), kontak, aturan konten. Prompt `content-v2` (harga hanya bila ada di knowledge, persis). Brand di DB staging: suara & klaim terlarang asli. Data meragukan (alamat Thamrin vs Sudirman, harga promo, logo klien) ditandai di `knowledge/README.md`
+- [x] **CLI uji massal brief** `python -m app.engine.eval <file> [--out laporan.md] [--parallel N] [--keep]`: pipeline yang sama dengan Telegram tanpa notifikasi; approval hasil eval → EXPIRED (tidak bisa diposting); laporan Markdown: lolos QA, tulis ulang, biaya (dari jawaban cost-gateway, field baru `cost_idr`), waktu, cek otomatis (harga harus ada di knowledge, klaim terlarang, CTA, jumlah hashtag, panjang). Contoh brief: `ops/eval/briefs_aratech.txt` (15, termasuk 2 brief jebakan). Migrasi 0005: worker boleh INSERT briefs (brief terjadwal §4.1). Tes `test_eval.py` (6)
 - [ ] Foto lampiran brief → storage (key = hash isi)
 - [ ] ig-gateway publish (write-ahead container, kuota, refresh token, cek `knowledge_version`), route media presigned
 - [ ] `STALE` untuk pending & scheduled

@@ -170,5 +170,7 @@ def complete(req: CompleteRequest) -> dict[str, Any]:
         except ModelRefused as e:
             raise HTTPException(422, {"error": "MODEL_REFUSED", "detail": str(e)})
         _alerts(conn, usage_event_id=out.usage_event_id)
+        row = conn.execute("SELECT cost_idr FROM usage_events WHERE id = %s", (out.usage_event_id,)).fetchone()
     return {"text": out.text, "stop_reason": out.stop_reason, "usage": out.usage,
-            "cost_usd": str(out.cost_usd), "usage_event_id": out.usage_event_id}
+            "cost_usd": str(out.cost_usd), "cost_idr": row[0] if row else None,
+            "usage_event_id": out.usage_event_id}
