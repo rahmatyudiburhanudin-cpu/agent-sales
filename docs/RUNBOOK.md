@@ -22,7 +22,7 @@ Heartbeat worker/bot dianggap mati bila > 10 menit tidak diperbarui.
 
 ## 2. Backup database
 
-- Otomatis **tiap hari 02:00 WIB**, retensi **30 hari** (`app/ops/backup.py`), sebagai role `app_backup`
+- Otomatis **tiap hari 02:00 WIB** (gagal → dicoba ulang tiap 30 menit, maks. 3x per hari; jeda 5 menit setelah start), retensi **30 hari** (`app/ops/backup.py`), sebagai role `app_backup`
   (`pg_read_all_data`: hanya baca). Setiap backup diverifikasi (`pg_restore --list`) sebelum diunggah.
 - Staging Railway: bucket **`ara-backups`** (region Singapura, prefix `postgres/`). Backup bawaan Railway butuh plan Pro.
 - Produksi (Docker Compose): service `backup` → volume `backups`. **Salin volume ini ke lokasi lain** secara rutin

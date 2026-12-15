@@ -62,3 +62,25 @@ def test_failure_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr("app.ops.backup._notify", lambda ev: sent.append(ev))
     ok = run_and_report("host=127.0.0.1 port=1 dbname=x user=app_backup password=rahasia", DirStore(tmp_path), 30)
     assert ok is False and sent[0]["kind"] == "backup_failed" and "rahasia" not in sent[0]["reason"]
+
+
+def test_daily_schedule_retries_failed_backup():
+    from zoneinfo import ZoneInfo
+
+    from app.ops.backup import DailySchedule
+    wib = ZoneInfo("Asia/Jakarta")
+    s = DailySchedule(hour=2)
+    t = datetime(2026, 12, 15, 1, 59, tzinfo=wib)
+    assert not s.due(t)                                         # belum jam 02:00
+    t = t.replace(hour=2, minute=0)
+    assert s.due(t)
+    s.record(t, False)                                          # gagal (mis. user DB belum ada)
+    assert not s.due(t + timedelta(minutes=29))
+    assert s.due(t + timedelta(minutes=30))                     # dicoba ulang 30 menit kemudian
+    s.record(t + timedelta(minutes=30), False)
+    s.record(t + timedelta(minutes=60), False)
+    assert not s.due(t + timedelta(hours=5))                    # maks 3x per hari
+    nxt = t + timedelta(days=1)
+    assert s.due(nxt)                                           # hari berikutnya mulai lagi
+    s.record(nxt, True)
+    assert not s.due(nxt + timedelta(hours=1))                  # sukses → selesai hari itu

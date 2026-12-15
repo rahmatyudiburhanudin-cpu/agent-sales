@@ -159,6 +159,34 @@ def run_and_report(dsn: str, store: Store, retention_days: int) -> bool:
     return False
 
 
+STARTUP_DELAY_S = 300
+RETRY_AFTER = timedelta(minutes=30)
+MAX_ATTEMPTS_PER_DAY = 3
+
+
+class DailySchedule:
+    """Sekali sehari setelah jam `hour` WIB. Gagal → dicoba lagi tiap 30 menit, maks. 3 percobaan per hari."""
+
+    def __init__(self, hour: int):
+        self.hour = hour
+        self.day = None
+        self.attempts = 0
+        self.done = False
+        self.last_try: datetime | None = None
+
+    def due(self, now: datetime) -> bool:
+        if now.date() != self.day:
+            self.day, self.attempts, self.done, self.last_try = now.date(), 0, False, None
+        if self.done or now.hour < self.hour or self.attempts >= MAX_ATTEMPTS_PER_DAY:
+            return False
+        return self.last_try is None or now - self.last_try >= RETRY_AFTER
+
+    def record(self, now: datetime, ok: bool) -> None:
+        self.attempts += 1
+        self.last_try = now
+        self.done = ok
+
+
 def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     args = argv if argv is not None else sys.argv[1:]
@@ -177,14 +205,14 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI
     if cmd == "once":
         return 0 if run_and_report(dsn, store, days) else 1
     hour = int(os.environ.get("BACKUP_HOUR", "2"))
-    last_day = None
+    sched = DailySchedule(hour)
     log.info("backup harian aktif (jam %02d:00 WIB, retensi %d hari)", hour, days)
+    time.sleep(STARTUP_DELAY_S)  # beri waktu deploy lain (mis. bootstrap user DB) selesai dulu
     while True:
         now = datetime.now(WIB)
-        if now.hour >= hour and last_day != now.date():
-            run_and_report(dsn, store, days)
-            last_day = now.date()      # gagal pun tidak diulang terus; alert sudah terkirim
-        time.sleep(300)
+        if sched.due(now):
+            sched.record(now, run_and_report(dsn, store, days))
+        time.sleep(60)
 
 
 if __name__ == "__main__":
