@@ -87,7 +87,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] CI: `ci.yml` (setiap push/PR) — semua tes dengan PostgreSQL sungguhan + Redis service (debounce konkurensi), termasuk e2e bot → api → worker
 - [x] E2E staging: `e2e-staging.yml` (setelah CI sukses di main, harian, manual) — kesehatan + keamanan route publik (internal 404, /docs 404, webhook tanpa signature 401, verify token salah/benar)
 - [x] Backup otomatis (§5.2) `app/ops/backup.py`: pg_dump harian 02:00 WIB sebagai role baru `app_backup` (pg_read_all_data, baca saja), verifikasi `pg_restore --list`, unggah ke storage S3-compatible (staging: **bucket Railway `ara-backups`, Singapura**; produksi: service `backup` di compose → volume), rotasi 30 hari, gagal → notifikasi Telegram. Password tidak lewat argumen proses. Image memasang `postgresql-client-18` (PGDG). Backup bawaan Railway butuh plan Pro. Tes `test_backup.py` (4, termasuk restore roundtrip). Runbook: [`RUNBOOK.md`](RUNBOOK.md)
-- [ ] Set GitHub Secrets `TG_BOT_TOKEN`, `TG_CHAT_ID`, `META_VERIFY_TOKEN` (manual oleh user, lihat RUNBOOK §1)
+- [x] GitHub Secrets `TG_BOT_TOKEN`, `TG_CHAT_ID`, `META_VERIFY_TOKEN` diisi (2026-12-15); E2E staging penuh hijau termasuk verifikasi webhook
 
 ### Sisa Fase 0 lainnya
 - [x] ig-gateway `tokens.py`: `ig_tokens` terenkripsi MultiFernet, `key_id` = sidik jari kunci aktif, tolak token kedaluwarsa/dicabut, `rotate_all` (rotasi tanpa downtime) (§4.4)
