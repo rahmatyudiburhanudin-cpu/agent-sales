@@ -46,10 +46,12 @@ def pg_cluster():
     subprocess.run(["initdb", "-D", str(data), "-U", "postgres", "--auth=trust", "-E", "UTF8",
                     "--locale=C"], check=True, capture_output=True, timeout=120)
     log = root / "pg.log"
+    # Linux (CI): default socket di /var/run/postgresql tidak bisa ditulis user biasa → arahkan ke folder temp
+    sock_opt = "" if os.name == "nt" else f" -c unix_socket_directories={root}"
     # stdout/stderr ke DEVNULL: postmaster mewarisi handle pipe; kalau pakai capture_output,
     # subprocess.run akan menunggu EOF selamanya (terutama di Windows). Log server ada di pg.log.
     subprocess.run(["pg_ctl", "-D", str(data), "-l", str(log), "-w", "-t", "60", "-o",
-                    f"-p {port} -c listen_addresses=127.0.0.1", "start"],
+                    f"-p {port} -c listen_addresses=127.0.0.1" + sock_opt, "start"],
                    check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, timeout=90)
     base = f"host=127.0.0.1 port={port} user=postgres"
