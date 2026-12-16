@@ -153,11 +153,16 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
             desc = []
             for i, f in enumerate(photos.get("foto", []), 1):
                 line = f"- Foto {i}: {f.get('isi', '')}"
-                if f.get("teks_terbaca"):
-                    line += f" (teks: {f['teks_terbaca']})"
+                if f.get("fitur_terlihat"):
+                    line += f" (fitur: {f['fitur_terlihat']})"
                 desc.append(line)
+            # nama orang yang terbaca di foto TIDAK diteruskan ke penulis; dipakai cek privasi deterministik
+            names_seen = [str(n).strip() for n in photos.get("nama_terlihat", []) if len(str(n).strip()) >= 3]
             brief += ("\n\nDESKRIPSI FOTO (dibaca AI; caption WAJIB sesuai isi foto, jangan menyebut hal yang tidak ada "
                       "di foto/knowledge):\n" + "\n".join(desc) + f"\nRingkasan: {photos.get('ringkasan', '')}")
+
+        else:
+            names_seen = []
 
         analysis = prev("analis")
         if analysis is None or step in ("BRIEF", "ANALYZING", "READING_IMAGES"):
@@ -191,7 +196,7 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
                 rewrites += 1
             caption = str(draft.get("caption", "")).strip()
             tags = [str(h).strip() for h in draft.get("hashtags", []) if str(h).strip().startswith("#")][:30]
-            local = _local_checks(caption, tags, banned)
+            local = _local_checks(caption, tags, banned) + _privacy_checks(caption, names_seen)
             _set_status(conn, run_id, cid, "TEXT_QA", blocked_step=None)
             verdict = _step(ctx, run_id, cid, "qa", sys_["qa"],
                             f"BRIEF:\n{brief}\n\nCAPTION:\n{caption}\n\nHASHTAG: {' '.join(tags)}")
@@ -230,6 +235,18 @@ def start_revision(ctx: Ctx, run_id: int, note: str) -> str:
 
 def _now(conn: psycopg.Connection):
     return conn.execute("SELECT now()").fetchone()[0]
+
+
+def _privacy_checks(caption: str, names_seen: list[str]) -> list[str]:
+    """Nama orang yang terbaca di foto tidak boleh muncul di caption (nama lengkap maupun kata pertamanya)."""
+    low = caption.lower()
+    issues = []
+    for n in names_seen:
+        parts = [n] + [w for w in n.split() if len(w) >= 4][:1]
+        if any(p.lower() in low for p in parts):
+            issues.append("caption menyebut nama orang dari foto (privasi): hapus nama, pakai istilah umum")
+            break
+    return issues
 
 
 def _local_checks(caption: str, tags: list[str], banned: list[str]) -> list[str]:

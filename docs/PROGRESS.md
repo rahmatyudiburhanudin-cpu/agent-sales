@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **220 lolos** (10 `ara_common` + 210 backend; 2 tes live opsional)
+> Terakhir diperbarui: 2026-12-14 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **221 lolos** (10 `ara_common` + 211 backend; 2 tes live opsional)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -172,6 +172,7 @@ Simpan sebagai file di `infra/secrets/` (satu nilai per file, tanpa newline). Li
 | `kenari_api_key` | tes live kenari (`ARA_LIVE_KENARI=1`, model via `ARA_KENARI_MODEL`) |
 
 ### Catatan teknis penting
+- **Uji /briefbaca pertama (2026-12-16):** vision membaca screenshot Corevo dengan akurat, tapi caption memuat **nama karyawan** dari screenshot + angka internal, dan menyebut 3 paket harga sekaligus. Perbaikan `content-v4`: Pembaca Foto menyamarkan nama/kontak/angka internal (nama hanya di `nama_terlihat` untuk cek sistem, tidak diteruskan ke Penulis); Penulis 400–900 karakter, satu pesan, satu paket harga relevan; QA menolak nama/data internal dari foto; **cek kode** menolak caption yang memuat nama dari foto → tulis ulang. Tes +1.
 - **koma.run (uji massal 2026-12-15):** model DeepSeek V4.1 Flash di koma memakai *reasoning tokens* yang dihitung sebagai output → `max_tokens` analis 1500, penulis 2000. Provider kadang 503 → cost-gateway kini menjawab `503 PROVIDER_UNAVAILABLE` (sebelumnya crash 500) dan pipeline mencoba ulang sekali. Hasil akhir koma.run: **15/15 lolos, rata-rata 17 detik & Rp30 per konten** ([`eval/2026-12-15-uji-massal-koma.md`](eval/2026-12-15-uji-massal-koma.md)).
 - **Bug 2026-12-15 (diperbaiki):** koma.run melaporkan `cached_tokens` (prompt caching knowledge) untuk model tanpa tarif `cache_read` → `PriceNotConfigured` **setelah** panggilan ditagih provider (ledger tidak mencatat, reservasi menggantung sampai sweeper). Kini token cache tanpa tarif khusus ditagih dengan tarif input (konservatif); unit lain tanpa tarif tetap fail closed. Error LLM di run_steps kini memuat detail.
 - **Provider konten staging diganti ke koma.run (2026-12-15):** gateway OpenAI-compatible `https://koma.run/api/v1/koma-gateway` (53 model), model `deepseek/deepseek-v4.1-flash` (tarif $0,05 input / $0,48 output per 1M token, dicatat via `admin_cli price`). Cost-gateway: `DEEPSEEK_BASE_URL` + `DEEPSEEK_API_KEY` (key lokal: `infra/secrets/koma_api_key`). Reseller pihak ketiga seperti kenari → hanya knowledge publik, **tidak boleh data customer**. Tarif kenari lama tetap di `price_rates` (riwayat).

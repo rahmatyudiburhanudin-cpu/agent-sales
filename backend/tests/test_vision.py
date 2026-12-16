@@ -86,3 +86,15 @@ def test_sensitive_photo_stops_pipeline(brief_with_photo, as_role, db):
     assert resume_run(make_ctx(conn, llm, pub, knowledge="K", hmac_key=b"k", media=store), rid) == "FAILED"
     assert pub.events[0]["kind"] == "content_failed" and "sensitif" in pub.events[0]["reason"]
     assert db.execute("SELECT count(*) FROM approvals").fetchone()[0] == 0
+
+
+def test_names_from_photo_never_reach_caption(brief_with_photo, as_role):
+    make, store = brief_with_photo
+    conn = as_role("app_worker")
+    rid, _ = start_run(conn, make(True))
+    seen = dict(SEEN, nama_terlihat=["Rahmat Yudi Burhanuddin"])
+    leaky = dict(D, caption="Clock in langsung dari ponsel, seperti Rahmat Yudi B. pagi ini. DM kami!")
+    llm = FakeLLM(pembaca_foto=[seen], analis=[A], penulis=[leaky, D], qa=[OK, OK])
+    assert resume_run(make_ctx(conn, llm, None, knowledge="K", hmac_key=b"k", media=store), rid) == "AWAITING_APPROVAL"
+    assert "Rahmat" not in llm.calls[2][1]                                  # nama tidak diteruskan ke Penulis
+    assert "nama orang dari foto" in llm.calls[4][1]                        # QA lolos, tapi cek kode memaksa tulis ulang
