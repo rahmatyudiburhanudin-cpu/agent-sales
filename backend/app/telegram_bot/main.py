@@ -15,7 +15,7 @@ import os
 import socket
 
 import httpx
-from telegram import BotCommand, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
 from telegram.error import BadRequest, Conflict
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -87,9 +87,14 @@ class ApiClient:
         return await self._post("/internal/telegram/adjustment", {
             "telegram_user_id": telegram_user_id, "service": service, "amount_usd": str(amount_usd), "note": note})
 
-    async def brief(self, telegram_user_id: int, text: str, image_keys: list[str] | None = None) -> dict:
+    async def brief(self, telegram_user_id: int, text: str, images_b64: list[str] | None = None) -> dict:
         return await self._post("/internal/telegram/brief", {
-            "telegram_user_id": telegram_user_id, "text": text, "image_keys": image_keys or []})
+            "telegram_user_id": telegram_user_id, "text": text, "images_b64": images_b64 or []})
+
+    async def approval_images(self, telegram_user_id: int, approval_id: int) -> list[bytes]:
+        import base64
+        d = await self._get(f"/internal/telegram/approval/{approval_id}/images", telegram_user_id)
+        return [base64.b64decode(x) for x in d.get("images_b64", [])]
 
     async def approval(self, telegram_user_id: int, approval_id: int) -> dict:
         return await self._get(f"/internal/telegram/approval/{approval_id}", telegram_user_id)
@@ -208,7 +213,15 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
                 # approval: isi diambil dari api (payload yang di-hash), per penerima (otorisasi per user)
                 if ev.get("kind") == "approval_request":
                     from .approval import approval_message
-                    return approval_message(await api.approval(chat_id, ev["approval_id"]))
+                    view = await api.approval(chat_id, ev["approval_id"])
+                    if view["payload"].get("asset_keys"):
+                        try:
+                            imgs = await api.approval_images(chat_id, ev["approval_id"])
+                            if imgs:
+                                await app.bot.send_media_group(chat_id, [InputMediaPhoto(b) for b in imgs])
+                        except Exception as e:  # noqa: BLE001 — pratinjau gagal tidak menahan approval
+                            log.warning("pratinjau foto gagal: %s", type(e).__name__)
+                    return approval_message(view)
                 return None
             tasks.append(asyncio.create_task(run_forever(r, consumer_name(), api.recipients, send, render)))
             log.info("pembaca stream notifications aktif")
@@ -343,7 +356,25 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
                 pass
 
     application.add_error_handler(on_error)
+    from .photos import AlbumCollector, submit_album
+
+    async def album_ready(album) -> None:
+        async def download(file_id: str) -> bytes:
+            f = await application.bot.get_file(file_id)
+            return bytes(await f.download_as_bytearray())
+        reply = await submit_album(api, album, download)
+        await application.bot.send_message(album.chat_id, reply)
+
+    collector = AlbumCollector(album_ready)
+
+    async def photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        m = update.effective_message
+        if m is None or update.effective_user is None or not m.photo:
+            return
+        await collector.add(m.media_group_id, update.effective_user.id, m.chat_id, m.photo[-1].file_id, m.caption)
+
     private = filters.ChatType.PRIVATE
+    application.add_handler(MessageHandler(private & filters.PHOTO, photo))
     def admin_cmd(fn):
         async def _h(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if update.effective_user is None or update.effective_message is None:

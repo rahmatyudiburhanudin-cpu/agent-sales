@@ -31,7 +31,8 @@ Tiga prinsip yang dijaga di kode **dan** di database:
 | ig-gateway: token terenkripsi, OAuth, refresh + alert token | ✅ kode siap, menunggu Meta App |
 | Posting ke Instagram, pipeline lead (DM/komentar) | ⏳ menunggu Meta App |
 | Knowledge asli (website + portofolio), backup harian, monitor eksternal, CI, e2e staging | ✅ |
-| Foto lampiran brief, dashboard web | ⏳ berikutnya |
+| Foto lampiran brief (album + pratinjau di approval) | ✅ |
+| Dashboard web | ⏳ berikutnya |
 
 Detail lengkap ada di [`docs/PROGRESS.md`](docs/PROGRESS.md).
 

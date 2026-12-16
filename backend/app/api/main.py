@@ -12,6 +12,7 @@ Dashboard (login, approvals, leads) menyusul di Fase 1–2.
 """
 from __future__ import annotations
 
+import base64
 import hmac
 from decimal import Decimal
 import json
@@ -26,6 +27,7 @@ from ara_common import payload_hash, verify_payload_hash
 from pydantic import BaseModel, Field
 
 from app.core.db import pooled
+from app.core.media import MediaError, media_store_from_env
 from app.core.secrets import get_secret
 
 from .cost_summary import cost_summary
@@ -178,21 +180,53 @@ def _approver(conn: psycopg.Connection, telegram_user_id: int, action: str) -> d
 class BriefBody(BaseModel):
     telegram_user_id: int
     text: str = Field(min_length=10, max_length=2000)
-    image_keys: list[str] = Field(default_factory=list, max_length=10)
+    # foto lampiran (base64). Key storage dihitung api dari isi file — bot tidak bisa menentukan key sendiri.
+    images_b64: list[str] = Field(default_factory=list, max_length=10)
 
 
 @app.post("/internal/telegram/brief", dependencies=[Depends(require_service_token)])
 def telegram_brief(body: BriefBody) -> dict[str, Any]:
-    """Brief dari Telegram → tabel briefs; worker mengambilnya (polling) dan menjalankan pipeline (§4.1)."""
+    """Brief (+ foto) dari Telegram → storage media (key = hash isi) → tabel briefs; worker menjalankan pipeline."""
     with pooled(dsn(), autocommit=True) as conn:
         user = _approver(conn, body.telegram_user_id, "brief")
         brand = conn.execute("SELECT id FROM brands ORDER BY id LIMIT 1").fetchone()
         if brand is None:
             raise HTTPException(status_code=409, detail={"error": "NO_BRAND"})
+    keys: list[str] = []
+    if body.images_b64:
+        store = media_store_from_env()
+        for b64 in body.images_b64:
+            try:
+                data = base64.b64decode(b64, validate=True)
+                key = store.put_bytes(data)
+            except (ValueError, MediaError) as e:
+                raise HTTPException(status_code=422, detail={"error": "BAD_IMAGE", "detail": str(e)[:120]})
+            if key not in keys:
+                keys.append(key)
+    with pooled(dsn(), autocommit=True) as conn:
         bid = conn.execute("INSERT INTO briefs (brand_id, goal, image_keys, source, created_by) "
                            "VALUES (%s, %s, %s, 'telegram', %s) RETURNING id",
-                           (brand[0], body.text.strip(), body.image_keys, user["id"])).fetchone()[0]
-    return {"brief_id": bid}
+                           (brand[0], body.text.strip(), keys, user["id"])).fetchone()[0]
+    return {"brief_id": bid, "images": len(keys)}
+
+
+@app.get("/internal/telegram/approval/{approval_id}/images", dependencies=[Depends(require_service_token)])
+def telegram_approval_images(approval_id: int, telegram_user_id: int = Query(...)) -> dict[str, Any]:
+    """Pratinjau foto untuk approver (maks 10): isi diambil dari asset_keys di payload yang di-hash."""
+    with pooled(dsn(), autocommit=True) as conn:
+        _approver(conn, telegram_user_id, "approval_images")
+        row = conn.execute("SELECT payload_json FROM approvals WHERE id = %s", (approval_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
+    keys = list(row[0].get("asset_keys") or [])[:10]
+    store = media_store_from_env() if keys else None
+    out = []
+    for k in keys:
+        try:
+            out.append(base64.b64encode(store.get_bytes(k)).decode())
+        except Exception:  # noqa: BLE001 — satu gambar hilang tidak menggagalkan pratinjau
+            continue
+    return {"images_b64": out, "missing": len(keys) - len(out)}
 
 
 def _approval_view(row) -> dict[str, Any]:
