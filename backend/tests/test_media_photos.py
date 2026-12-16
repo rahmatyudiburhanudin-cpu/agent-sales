@@ -127,7 +127,7 @@ def test_bad_image_and_missing_caption(env):
         finally:
             await c.aclose()
     bad, nocap = asyncio.run(go())
-    assert "tidak didukung" in bad and "CAPTION diawali /brief" in nocap
+    assert "tidak didukung" in bad and "/briefbaca" in nocap
 
 
 def test_images_endpoint_requires_approver(env, db, as_role):

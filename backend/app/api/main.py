@@ -33,7 +33,8 @@ from app.core.secrets import get_secret
 from .cost_summary import cost_summary
 from .legal import data_deletion_html, oauth_code_html, privacy_html
 
-app = FastAPI(title="ara api", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="ara api", docs_url=None, redoc_url=None, openapi_url=None,
+              max_body_size=40 * 1024 * 1024)  # foto brief (base64) — batasi agar tidak bisa dibanjiri
 
 PUBLIC_PATHS = {"/privacy", "/data-deletion", "/oauth/ig", "/health", "/status"}
 INTERNAL_HOSTS = {"localhost", "127.0.0.1", "::1", "api", "testserver"}
@@ -182,6 +183,7 @@ class BriefBody(BaseModel):
     text: str = Field(min_length=10, max_length=2000)
     # foto lampiran (base64). Key storage dihitung api dari isi file — bot tidak bisa menentukan key sendiri.
     images_b64: list[str] = Field(default_factory=list, max_length=10)
+    read_images: bool = False   # /briefbaca: AI membaca isi foto sebelum menulis caption
 
 
 @app.post("/internal/telegram/brief", dependencies=[Depends(require_service_token)])
@@ -204,10 +206,10 @@ def telegram_brief(body: BriefBody) -> dict[str, Any]:
             if key not in keys:
                 keys.append(key)
     with pooled(dsn(), autocommit=True) as conn:
-        bid = conn.execute("INSERT INTO briefs (brand_id, goal, image_keys, source, created_by) "
-                           "VALUES (%s, %s, %s, 'telegram', %s) RETURNING id",
-                           (brand[0], body.text.strip(), keys, user["id"])).fetchone()[0]
-    return {"brief_id": bid, "images": len(keys)}
+        bid = conn.execute("INSERT INTO briefs (brand_id, goal, image_keys, read_images, source, created_by) "
+                           "VALUES (%s, %s, %s, %s, 'telegram', %s) RETURNING id",
+                           (brand[0], body.text.strip(), keys, bool(body.read_images and keys), user["id"])).fetchone()[0]
+    return {"brief_id": bid, "images": len(keys), "read_images": bool(body.read_images and keys)}
 
 
 @app.get("/internal/telegram/approval/{approval_id}/images", dependencies=[Depends(require_service_token)])

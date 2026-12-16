@@ -12,18 +12,28 @@ from dataclasses import dataclass, field
 
 MAX_PHOTOS = 10
 COLLECT_S = 2.5
-PHOTO_HELP = ("📷 Untuk brief dengan foto: kirim foto (boleh album, maks 10) dengan CAPTION diawali /brief, mis.\n"
-              "/brief Promosi Corevo untuk perusahaan 30–100 karyawan, pakai foto dashboard ini")
+PHOTO_HELP = ("📷 Brief dengan foto: kirim foto (boleh album, maks 10) dengan CAPTION diawali:\n"
+              "• /brief … → caption ditulis dari brief, foto ditempel (lebih hemat)\n"
+              "• /briefbaca … → AI membaca isi foto dulu, caption menyesuaikan foto\n"
+              "Contoh: /briefbaca Promosi Corevo untuk perusahaan 30–100 karyawan\n"
+              "Jangan kirim foto berisi data customer (KTP, chat, dokumen klien).")
 
 
-def brief_text_from_caption(caption: str | None) -> str | None:
-    """'/brief isi' (atau '/brief@namabot isi') → 'isi'; selain itu None."""
+def parse_caption(caption: str | None) -> tuple[str, bool] | None:
+    """'/brief isi' → ('isi', False) = foto ditempel saja; '/briefbaca isi' → ('isi', True) = AI membaca foto.
+    Mendukung '/brief@namabot'. Selain itu None."""
     if not caption:
         return None
     first, _, rest = caption.strip().partition(" ")
-    if first.lower().split("@")[0] != "/brief":
+    cmd = first.lower().split("@")[0]
+    if cmd not in ("/brief", "/briefbaca"):
         return None
-    return rest.strip()
+    return rest.strip(), cmd == "/briefbaca"
+
+
+def brief_text_from_caption(caption: str | None) -> str | None:
+    parsed = parse_caption(caption)
+    return parsed[0] if parsed else None
 
 
 @dataclass
@@ -64,14 +74,15 @@ async def submit_album(api, album: Album, download: Callable[[str], Awaitable[by
     """Unduh foto (resolusi terbesar) → api.brief(teks, foto). Kembalikan teks balasan untuk user."""
     from .main import ApiError
     from .formatting import not_registered
-    text = brief_text_from_caption(album.caption)
-    if text is None or len(text) < 10:
+    parsed = parse_caption(album.caption)
+    if parsed is None or len(parsed[0]) < 10:
         return PHOTO_HELP
+    text, read_images = parsed
     if len(album.file_ids) > MAX_PHOTOS:
         return f"Maksimal {MAX_PHOTOS} foto per brief."
     try:
         images = [base64.b64encode(await download(fid)).decode() for fid in album.file_ids]
-        r = await api.brief(album.user_id, text, images_b64=images)
+        r = await api.brief(album.user_id, text, images_b64=images, read_images=read_images)
     except ApiError as e:
         if e.error == "NOT_REGISTERED":
             return not_registered(album.user_id)
@@ -82,5 +93,7 @@ async def submit_album(api, album: Album, download: Callable[[str], Awaitable[by
         return "⚠️ Brief gagal disimpan, coba lagi."
     except Exception:  # noqa: BLE001 — gagal unduh dari Telegram / jaringan
         return "⚠️ Foto gagal diproses, brief BELUM tersimpan. Coba kirim ulang."
-    return (f"📥 Brief #{r['brief_id']} diterima dengan {r.get('images', 0)} foto. AI sedang menyusun caption; "
-            "draf + pratinjau foto akan muncul di sini untuk disetujui.")
+    mode = ("👁️ AI membaca isi foto dulu, lalu menulis caption yang sesuai" if r.get("read_images") else
+            "📎 foto ditempel, caption ditulis dari brief (kirim dengan /briefbaca bila ingin AI membaca foto)")
+    return (f"📥 Brief #{r['brief_id']} diterima dengan {r.get('images', 0)} foto — {mode}.\n"
+            "Draf + pratinjau foto akan muncul di sini untuk disetujui.")

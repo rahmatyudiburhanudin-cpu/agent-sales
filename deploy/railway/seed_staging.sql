@@ -37,6 +37,7 @@ INSERT INTO agents (role, provider, model, prompt_version, effort, max_tokens, t
   ('analis',          'deepseek', 'deepseek-v4-1-flash', 'content-v3', NULL, 1500, 120, 'P1'),
   ('penulis',         'deepseek', 'deepseek-v4-1-flash', 'content-v3', NULL, 2000, 120, 'P1'),
   ('qa',              'deepseek', 'deepseek-v4-1-flash', 'content-v3', NULL, 1500, 120, 'P1'),
+  ('pembaca_foto',    'deepseek', 'qwen/qwen3-vl-8b-instruct', 'content-v3', NULL, 800, 90, 'P1'),
   ('lead_classifier', 'claude',   'claude-haiku-5-5',    'v1', 'low', 1024, 60,  'P0')
 ON CONFLICT (role) DO NOTHING;
 

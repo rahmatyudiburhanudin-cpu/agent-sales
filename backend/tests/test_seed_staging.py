@@ -11,5 +11,6 @@ def test_seed_runs_twice_and_configures_costs(db):
     scopes = {r[0] for r in db.execute("SELECT scope FROM budgets").fetchall()}
     assert scopes == {"total", "deepseek", "claude", "lead_cap"}
     agents = dict(db.execute("SELECT role, provider FROM agents").fetchall())
-    assert agents == {"analis": "deepseek", "penulis": "deepseek", "qa": "deepseek", "lead_classifier": "claude"}
+    assert agents == {"analis": "deepseek", "penulis": "deepseek", "qa": "deepseek", "pembaca_foto": "deepseek",
+                      "lead_classifier": "claude"}
     assert db.execute("SELECT count(*) FROM fx_rates").fetchone()[0] == 1

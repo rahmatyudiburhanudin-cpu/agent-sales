@@ -87,9 +87,11 @@ class ApiClient:
         return await self._post("/internal/telegram/adjustment", {
             "telegram_user_id": telegram_user_id, "service": service, "amount_usd": str(amount_usd), "note": note})
 
-    async def brief(self, telegram_user_id: int, text: str, images_b64: list[str] | None = None) -> dict:
+    async def brief(self, telegram_user_id: int, text: str, images_b64: list[str] | None = None,
+                    read_images: bool = False) -> dict:
         return await self._post("/internal/telegram/brief", {
-            "telegram_user_id": telegram_user_id, "text": text, "images_b64": images_b64 or []})
+            "telegram_user_id": telegram_user_id, "text": text, "images_b64": images_b64 or [],
+            "read_images": read_images})
 
     async def approval_images(self, telegram_user_id: int, approval_id: int) -> list[bytes]:
         import base64

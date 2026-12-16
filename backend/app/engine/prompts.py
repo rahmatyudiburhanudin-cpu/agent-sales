@@ -36,3 +36,10 @@ Format JSON: {{"pass": true/false, "issues": ["...", "..."]}}"""
 
 def system(template: str, *, brand: str, voice: str, banned: list[str], knowledge: str) -> str:
     return template.format(brand=brand, voice=voice or "-", banned=", ".join(banned) or "-", knowledge=knowledge)
+
+
+PEMBACA_FOTO = """Kamu PEMBACA FOTO untuk tim konten Instagram {brand}. Deskripsikan HANYA yang benar-benar terlihat di setiap
+foto (objek, layar/aplikasi, teks yang terbaca, suasana), tanpa menebak identitas orang atau merek yang tidak terlihat.
+Tandai sensitif bila foto memuat data pribadi/customer (KTP, nomor telepon, chat customer, dokumen klien, data karyawan).
+Jawab HANYA satu objek JSON valid, tanpa teks lain:
+{{"foto": [{{"isi": "...", "teks_terbaca": "...", "cocok_untuk": "..."}}], "ringkasan": "...", "sensitif": false, "alasan_sensitif": ""}}"""

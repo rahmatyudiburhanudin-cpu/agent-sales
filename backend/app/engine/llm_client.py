@@ -1,6 +1,7 @@
 """Klien cost-gateway untuk worker (§6.2). Semua panggilan LLM lewat sini → reserve → panggil → settle."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -38,10 +39,18 @@ class CostGatewayClient:
                                headers={"Authorization": f"Bearer {token or get_secret('costgw_service_token')}"},
                                timeout=200, transport=transport)
 
-    def complete(self, agent_role: str, system: str, user: str, **ids: Any) -> LLMReply:
+    def complete(self, agent_role: str, system: str, user: str, *, images: list[bytes] | None = None,
+                 **ids: Any) -> LLMReply:
+        content: Any = user
+        if images:  # format OpenAI-compatible: teks + gambar (data URL base64)
+            from app.core.media import sniff_type
+            content = [{"type": "text", "text": user}] + [
+                {"type": "image_url", "image_url": {
+                    "url": f"data:{sniff_type(b) or 'image/jpeg'};base64,{base64.b64encode(b).decode()}"}}
+                for b in images]
         try:
             r = self._c.post("/v1/llm/complete", json={"agent_role": agent_role, "system": system,
-                                                        "messages": [{"role": "user", "content": user}], **ids})
+                                                        "messages": [{"role": "user", "content": content}], **ids})
         except httpx.HTTPError as e:
             raise LLMUnavailable(f"cost-gateway tidak bisa dihubungi: {type(e).__name__}") from e
         if r.status_code == 200:

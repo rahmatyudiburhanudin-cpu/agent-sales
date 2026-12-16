@@ -36,7 +36,10 @@ Bot ini adalah panel kontrol AI Sales Agent. Semua aksi keluar (posting, balas D
 
 📝 Buat konten  (/brief)
 Ketik /brief diikuti isi brief, mis. /brief Promosi jasa website untuk UMKM, tekankan konsultasi gratis.
-Dengan foto: kirim foto/album (maks 10) dengan CAPTION diawali /brief — foto ikut dipratinjau saat approval.
+Dengan foto: kirim foto/album (maks 10) dengan CAPTION diawali:
+• /brief … — foto ditempel, caption dari brief (hemat)
+• /briefbaca … — AI membaca isi foto dulu, caption menyesuaikan foto
+Jangan kirim foto berisi data customer. Foto ikut dipratinjau saat approval.
 Tim AI bekerja berurutan: Analis (menentukan sudut konten) → Penulis (caption + hashtag) → QA (cek fakta,
 klaim terlarang, CTA; maks. 2x perbaikan). Draf lalu dikirim ke sini dengan tombol:
 • ✅ Setujui — konten masuk antrean posting (posting ke Instagram aktif setelah integrasi Meta)

@@ -78,9 +78,23 @@ def _chars(system: str | list, messages: list[dict]) -> int:
     return flat(system) + flat(messages)
 
 
+IMAGE_TOKENS_EST = 1600  # per gambar (batas atas umum model vision); base64 TIDAK dihitung sebagai teks
+
+
+def _images(x: Any) -> int:
+    if isinstance(x, list):
+        return sum(_images(i) for i in x)
+    if isinstance(x, dict):
+        if x.get("type") in ("image_url", "image", "input_image"):
+            return 1
+        return sum(_images(v) for v in x.values() if isinstance(v, (list, dict)))
+    return 0
+
+
 def estimate_input_tokens(system: str | list, messages: list[dict], chars_per_token: Decimal) -> int:
-    """Estimasi lokal (tanpa panggilan API): karakter ÷ chars_per_token × margin 10%. Gambar belum didukung."""
-    return math.ceil(Decimal(_chars(system, messages)) / chars_per_token * INPUT_MARGIN)
+    """Estimasi lokal (tanpa panggilan API): karakter ÷ chars_per_token × margin 10% + gambar × IMAGE_TOKENS_EST."""
+    text = Decimal(_chars(system, messages)) / chars_per_token * INPUT_MARGIN
+    return math.ceil(text) + _images(messages) * IMAGE_TOKENS_EST
 
 
 def _usage_quantities(u: Any) -> dict[str, int]:

@@ -43,7 +43,8 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="ara cost-gateway", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app = FastAPI(title="ara cost-gateway", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan,
+              max_body_size=40 * 1024 * 1024)  # pesan bergambar (vision)
 log = logging.getLogger("cost_gateway")
 _publisher: Publisher | None = None
 

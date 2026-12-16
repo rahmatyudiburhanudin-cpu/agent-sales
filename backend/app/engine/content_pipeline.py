@@ -24,6 +24,7 @@ from .knowledge import build_pack, current_version
 from .llm_client import BudgetBlocked, LLMError, LLMReply, LLMUnavailable, parse_json
 
 MAX_REWRITES = 2
+MAX_VISION_IMAGES = 5  # foto yang dibaca AI per brief (biaya)
 RETRY_UNAVAILABLE_S = 3
 CAPTION_MAX = 2200            # batas Instagram (caption + hashtag)
 CAPTION_SOFT_MAX = 1200       # target caption tanpa hashtag; AI tidak bisa menghitung → dicek di kode
@@ -41,6 +42,7 @@ class Ctx:
     publisher: Publisher | None
     knowledge: str
     hmac_key: bytes
+    media: Any = None  # MediaStore; dibuat dari env saat pertama dibutuhkan (mode /briefbaca)
 
 
 def _brand(conn: psycopg.Connection, brand_id: int) -> tuple[str, str, list[str]]:
@@ -54,23 +56,25 @@ def _set_status(conn: psycopg.Connection, run_id: int, content_id: int, status: 
     conn.execute("UPDATE content_items SET status = %s WHERE id = %s", (status, content_id))
 
 
-def _step(ctx: Ctx, run_id: int, content_id: int, role: str, system: str, user: str) -> dict[str, Any]:
+def _step(ctx: Ctx, run_id: int, content_id: int, role: str, system: str, user: str,
+          images: list[bytes] | None = None) -> dict[str, Any]:
+    extra = {"images": images} if images else {}
     sid = ctx.conn.execute(
         "INSERT INTO run_steps (run_id, agent_role, status, input_json) VALUES (%s, %s, 'running', %s) RETURNING id",
         (run_id, role, json.dumps({"user": user, "prompt_version": prompts.PROMPT_VERSION}))).fetchone()[0]
     try:
         try:
-            reply = ctx.llm.complete(role, system, user, run_id=run_id, step_id=sid, content_id=content_id)
+            reply = ctx.llm.complete(role, system, user, run_id=run_id, step_id=sid, content_id=content_id, **extra)
         except LLMUnavailable:
             # provider/gateway sibuk sesaat (503): coba sekali lagi setelah jeda singkat
             time.sleep(RETRY_UNAVAILABLE_S)
-            reply = ctx.llm.complete(role, system, user, run_id=run_id, step_id=sid, content_id=content_id)
+            reply = ctx.llm.complete(role, system, user, run_id=run_id, step_id=sid, content_id=content_id, **extra)
         except LLMError as e:
             if "OUTPUT_TRUNCATED" not in str(e) or isinstance(e, BudgetBlocked):
                 raise
             # §6.3: output terpotong → ulangi SEKALI dengan max_tokens ×2; masih terpotong → gagal
             reply = ctx.llm.complete(role, system, user, run_id=run_id, step_id=sid, content_id=content_id,
-                                     max_tokens_multiplier=2)
+                                     max_tokens_multiplier=2, **extra)
         out = parse_json(reply.text)
     except LLMError as e:
         ctx.conn.execute("UPDATE run_steps SET status = %s, error = %s, finished_at = now() WHERE id = %s",
@@ -100,11 +104,12 @@ def start_run(conn: psycopg.Connection, brief_id: int, *, fmt: str = "feed") -> 
     return rid, cid
 
 
-def _brief_text(conn: psycopg.Connection, brief_id: int) -> tuple[int, str, list[str]]:
-    brand_id, goal, audience, notes, images = conn.execute(
-        "SELECT brand_id, goal, audience, notes, image_keys FROM briefs WHERE id = %s", (brief_id,)).fetchone()
+def _brief_text(conn: psycopg.Connection, brief_id: int) -> tuple[int, str, list[str], bool]:
+    brand_id, goal, audience, notes, images, read_images = conn.execute(
+        "SELECT brand_id, goal, audience, notes, image_keys, read_images FROM briefs WHERE id = %s",
+        (brief_id,)).fetchone()
     text = f"Tujuan: {goal}\nAudiens: {audience or '-'}\nCatatan: {notes or '-'}\nJumlah foto lampiran: {len(images)}"
-    return brand_id, text, list(images)
+    return brand_id, text, list(images), bool(read_images)
 
 
 def resume_run(ctx: Ctx, run_id: int) -> str:
@@ -114,7 +119,7 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
         "SELECT status, ref_id, blocked_step FROM pipeline_runs WHERE id = %s AND kind = 'content'",
         (run_id,)).fetchone()
     brief_id, fmt = conn.execute("SELECT brief_id, format FROM content_items WHERE id = %s", (cid,)).fetchone()
-    brand_id, brief, images = _brief_text(conn, brief_id)
+    brand_id, brief, images, read_images = _brief_text(conn, brief_id)
     name, voice, banned = _brand(conn, brand_id)
     sys_ = {k: prompts.system(t, brand=name, voice=voice, banned=banned, knowledge=ctx.knowledge)
             for k, t in (("analis", prompts.ANALIS), ("penulis", prompts.PENULIS), ("qa", prompts.QA))}
@@ -128,8 +133,34 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
         return row[0] if row else None
 
     try:
+        # mode /briefbaca: AI membaca isi foto dulu → deskripsi masuk brief untuk Analis, Penulis, dan QA
+        photos = prev("pembaca_foto") if (read_images and images) else None
+        if read_images and images and photos is None:
+            _set_status(conn, run_id, cid, "READING_IMAGES", blocked_step=None)
+            if ctx.media is None:
+                from app.core.media import media_store_from_env
+                ctx.media = media_store_from_env()
+            imgs = [ctx.media.get_bytes(k) for k in images[:MAX_VISION_IMAGES]]
+            photos = _step(ctx, run_id, cid, "pembaca_foto", prompts.PEMBACA_FOTO.format(brand=name),
+                           f"Deskripsikan {len(imgs)} foto berikut sesuai urutan.", images=imgs)
+        if photos:
+            if photos.get("sensitif"):
+                _set_status(conn, run_id, cid, "FAILED", finished_at=_now(conn))
+                _notify(ctx, {"kind": "content_failed", "audience": "admin", "run_id": run_id, "content_id": cid,
+                              "reason": "foto memuat data pribadi/sensitif — jangan dipakai untuk konten",
+                              "issues": [str(photos.get("alasan_sensitif", ""))[:200]]})
+                return "FAILED"
+            desc = []
+            for i, f in enumerate(photos.get("foto", []), 1):
+                line = f"- Foto {i}: {f.get('isi', '')}"
+                if f.get("teks_terbaca"):
+                    line += f" (teks: {f['teks_terbaca']})"
+                desc.append(line)
+            brief += ("\n\nDESKRIPSI FOTO (dibaca AI; caption WAJIB sesuai isi foto, jangan menyebut hal yang tidak ada "
+                      "di foto/knowledge):\n" + "\n".join(desc) + f"\nRingkasan: {photos.get('ringkasan', '')}")
+
         analysis = prev("analis")
-        if analysis is None or step in ("BRIEF", "ANALYZING"):
+        if analysis is None or step in ("BRIEF", "ANALYZING", "READING_IMAGES"):
             _set_status(conn, run_id, cid, "ANALYZING", blocked_step=None)
             analysis = _step(ctx, run_id, cid, "analis", sys_["analis"], f"BRIEF:\n{brief}")
 
@@ -240,8 +271,8 @@ def _await_approval(ctx: Ctx, run_id: int, cid: int, fmt: str, caption: str, tag
 
 
 def make_ctx(conn: psycopg.Connection, llm: LLM, publisher: Publisher | None, *,
-             knowledge: str | None = None, hmac_key: bytes | None = None) -> Ctx:
+             knowledge: str | None = None, hmac_key: bytes | None = None, media: Any = None) -> Ctx:
     key = hmac_key or get_secret("payload_hmac_key").encode()
-    return Ctx(conn, llm, publisher, knowledge if knowledge is not None else build_pack(), key)
+    return Ctx(conn, llm, publisher, knowledge if knowledge is not None else build_pack(), key, media)
 
 
