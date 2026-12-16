@@ -72,6 +72,11 @@ def format_notification(ev: dict[str, Any]) -> str | None:
     if ev.get("kind") == "recon_mismatch":
         d = "; ".join(f"{x['scope']}: budget Rp{x['budget_spent_idr']} vs ledger Rp{x['ledger_idr']}" for x in ev["diffs"])
         return f"⚠️ Rekonsiliasi internal {ev['period']} tidak cocok: {d}. Cek log cost-gateway / adjustment terakhir."
+    if ev.get("kind") == "content_published":
+        return f"✅ Konten #{ev['content_id']} sudah terposting di Instagram (media id {ev.get('ig_media_id') or '-'})."
+    if ev.get("kind") == "publish_failed":
+        return (f"❌ Konten #{ev['content_id']} GAGAL diposting: {ev.get('reason', '-')}\n"
+                "Konten tidak diposting. Cek token IG / kuota / alasan di atas, lalu kirim ulang brief bila perlu.")
     if ev.get("kind") == "knowledge_updated":
         return (f"📚 Knowledge diperbarui (versi {ev['version']}, perubahan material). "
                 f"{ev['stale_content']} konten yang menunggu approval/terjadwal di-QA ulang dengan data baru; "

@@ -107,6 +107,69 @@ def blocked_runs(ctx: Ctx) -> list[str]:
     return [_with_run_lock(ctx, rid, lambda rid=rid: resume_run(ctx, rid)) for rid in ids]
 
 
+PUBLISH_RETRY_S = 60
+_publish_last_try: dict[int, float] = {}
+
+
+def scheduled_publish(ctx: Ctx, call_iggw=None, now: float | None = None) -> list[tuple[int, str]]:
+    """Konten SCHEDULED yang jadwalnya tiba → ig-gateway publish (§4.4); hasil dibaca dari publish_jobs.
+    Aktif hanya bila IG_GATEWAY_URL diset (setelah Meta App + token IG siap)."""
+    url = os.environ.get("IG_GATEWAY_URL")
+    if call_iggw is None and not url:
+        return []
+    if call_iggw is None:
+        def call_iggw(approval_id: int) -> dict:
+            import httpx
+            from app.core.secrets import get_secret
+            r = httpx.post(url.rstrip("/") + "/internal/publish", json={"approval_id": approval_id}, timeout=120,
+                           headers={"Authorization": f"Bearer {get_secret('iggw_service_token')}"})
+            r.raise_for_status()
+            return r.json()
+    now = now or time.time()
+    rows = ctx.conn.execute(
+        "SELECT c.id, a.id FROM content_items c JOIN LATERAL (SELECT id, status FROM approvals "
+        "WHERE subject_type = 'content' AND subject_id = c.id ORDER BY id DESC LIMIT 1) a ON a.status = 'APPROVED' "
+        "WHERE c.status IN ('SCHEDULED', 'PUBLISHING') AND (c.scheduled_at IS NULL OR c.scheduled_at <= now()) "
+        "ORDER BY c.id LIMIT 5").fetchall()
+    out = []
+    for cid, aid in rows:
+        if now - _publish_last_try.get(cid, 0) < PUBLISH_RETRY_S:
+            continue
+        _publish_last_try[cid] = now
+        ctx.conn.execute("UPDATE content_items SET status = 'PUBLISHING' WHERE id = %s AND status = 'SCHEDULED'", (cid,))
+        try:
+            call_iggw(aid)
+        except Exception as e:  # noqa: BLE001 — ig-gateway down: dicoba lagi tick berikutnya
+            log.warning("publish konten %s: ig-gateway error %s", cid, type(e).__name__)
+            continue
+        job = ctx.conn.execute("SELECT send_state, ig_object_id, last_error FROM publish_jobs WHERE approval_id = %s",
+                               (aid,)).fetchone()
+        if job is None:
+            continue
+        state, media_id, err = job
+        if state == "PUBLISHED":
+            ctx.conn.execute("UPDATE content_items SET status = 'PUBLISHED', ig_media_id = %s WHERE id = %s",
+                             (media_id, cid))
+            ctx.conn.execute("UPDATE pipeline_runs SET status = 'PUBLISHED', finished_at = now() "
+                             "WHERE kind = 'content' AND ref_id = %s", (cid,))
+            _notify_safe(ctx, {"kind": "content_published", "audience": "approver", "content_id": cid,
+                               "ig_media_id": media_id})
+        elif state == "FAILED":
+            ctx.conn.execute("UPDATE content_items SET status = 'PUBLISH_FAILED' WHERE id = %s", (cid,))
+            _notify_safe(ctx, {"kind": "publish_failed", "audience": "admin", "content_id": cid,
+                               "reason": (err or "")[:200]})
+        out.append((cid, state))
+    return out
+
+
+def _notify_safe(ctx: Ctx, event: dict) -> None:
+    if ctx.publisher is not None:
+        try:
+            ctx.publisher.publish(event)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def stale_content(ctx: Ctx) -> list[str]:
     """Knowledge berubah material (§6.6): konten STALE → QA ulang dengan knowledge baru → approval baru.
     Caption terakhir (termasuk hasil Edit & Approve manusia) dipakai sebagai draf, bukan ditulis dari nol."""
@@ -167,7 +230,7 @@ def retention_job(dsn: str, publisher: Publisher | None) -> bool:
 
 def tick(ctx: Ctx) -> dict[str, Any]:
     return {"briefs": new_briefs(ctx), "decisions": decided_approvals(ctx), "blocked": blocked_runs(ctx),
-            "stale": stale_content(ctx)}
+            "stale": stale_content(ctx), "published": scheduled_publish(ctx)}
 
 
 def main() -> None:  # pragma: no cover - loop proses

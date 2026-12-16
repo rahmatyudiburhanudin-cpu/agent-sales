@@ -1,0 +1,66 @@
+"""Klien Instagram Graph API (Instagram API with Instagram Login) untuk publish feed/carousel (§4.4).
+
+Endpoint mengikuti dokumentasi Meta "Content Publishing". Verifikasi ulang versi & nama field saat Meta App dibuat.
+Tidak ada retry otomatis di sini; idempotensi diatur publish.py lewat publish_jobs (write-ahead).
+"""
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+from .instagram_oauth import GRAPH, GRAPH_VERSION
+
+
+class GraphError(RuntimeError):
+    def __init__(self, status: int, message: str, code: int | None = None):
+        super().__init__(f"{status} {message}")
+        self.status, self.code = status, code
+
+    @property
+    def token_invalid(self) -> bool:  # OAuthException 190 = token tidak valid/kedaluwarsa/dicabut
+        return self.code == 190
+
+
+class GraphClient:
+    def __init__(self, token: str, http: httpx.Client | None = None):
+        self.token = token
+        self.http = http or httpx.Client(timeout=30)
+        self.base = f"{GRAPH}/{GRAPH_VERSION}"
+
+    def _call(self, method: str, path: str, **params: Any) -> dict:
+        r = self.http.request(method, f"{self.base}/{path}", params={**params, "access_token": self.token})
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+        if r.status_code >= 400 or "error" in data:
+            err = data.get("error", {}) if isinstance(data, dict) else {}
+            raise GraphError(r.status_code, str(err.get("message", "error"))[:200], err.get("code"))
+        return data
+
+    # kuota publish 24 jam (Content Publishing API)
+    def publishing_quota(self, ig_user_id: str) -> tuple[int, int]:
+        d = self._call("GET", f"{ig_user_id}/content_publishing_limit", fields="quota_usage,config")
+        row = (d.get("data") or [{}])[0]
+        return int(row.get("quota_usage", 0)), int((row.get("config") or {}).get("quota_total", 100))
+
+    def create_image_container(self, ig_user_id: str, image_url: str, caption: str | None,
+                               carousel_item: bool = False) -> str:
+        params: dict[str, Any] = {"image_url": image_url}
+        if carousel_item:
+            params["is_carousel_item"] = "true"
+        elif caption is not None:
+            params["caption"] = caption
+        return self._call("POST", f"{ig_user_id}/media", **params)["id"]
+
+    def create_carousel_container(self, ig_user_id: str, children: list[str], caption: str) -> str:
+        return self._call("POST", f"{ig_user_id}/media", media_type="CAROUSEL", children=",".join(children),
+                          caption=caption)["id"]
+
+    def container_status(self, container_id: str) -> str:
+        """FINISHED | IN_PROGRESS | ERROR | EXPIRED | PUBLISHED."""
+        return str(self._call("GET", container_id, fields="status_code").get("status_code", ""))
+
+    def publish(self, ig_user_id: str, container_id: str) -> str:
+        return self._call("POST", f"{ig_user_id}/media_publish", creation_id=container_id)["id"]
