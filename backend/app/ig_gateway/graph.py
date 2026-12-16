@@ -23,10 +23,11 @@ class GraphError(RuntimeError):
 
 
 class GraphClient:
-    def __init__(self, token: str, http: httpx.Client | None = None):
+    def __init__(self, token: str, http: httpx.Client | None = None, host: str = GRAPH):
+        """host: graph.instagram.com (Instagram login) atau graph.facebook.com (Unified login)."""
         self.token = token
         self.http = http or httpx.Client(timeout=30)
-        self.base = f"{GRAPH}/{GRAPH_VERSION}"
+        self.base = f"{host}/{GRAPH_VERSION}"
 
     def _call(self, method: str, path: str, **params: Any) -> dict:
         r = self.http.request(method, f"{self.base}/{path}", params={**params, "access_token": self.token})

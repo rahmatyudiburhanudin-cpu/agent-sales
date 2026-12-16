@@ -7,7 +7,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from app.ig_gateway import instagram_oauth as ig
-from app.ig_gateway.oauth_cli import finish, refresh_due
+from app.ig_gateway.oauth_cli import finish, finish_unified, refresh_due
 from app.ig_gateway.tokens import TokenUnavailable, active_key_id, get_token, rotate_all, save_token
 
 K1, K2 = Fernet.generate_key().decode(), Fernet.generate_key().decode()
@@ -187,3 +187,85 @@ def test_cron_without_redis_still_refreshes(iggw):
     save_token(c, acc, "LONG", NOW + timedelta(days=5))
     http, _ = mock_meta()
     assert daily(c, http, None, now=NOW)["refreshed"] == [acc]
+
+
+# ---------------------------------------------------------------- Unified login (Meta App baru)
+def test_unified_authorize_url_uses_config_id_without_scope():
+    url = ig.unified_authorize_url("942", "1685", "st4te", redirect_uri="https://api.x/oauth/ig")
+    u = urlparse(url)
+    q = parse_qs(u.query)
+    assert u.netloc == "www.facebook.com" and u.path.endswith("/dialog/oauth")
+    assert q["config_id"] == ["1685"] and q["client_id"] == ["942"] and "scope" not in q
+    assert q["redirect_uri"] == ["https://api.x/oauth/ig"] and q["response_type"] == ["code"]
+
+
+def mock_unified(accounts=None, expires_in=None, paged=False):
+    accounts = accounts if accounts is not None else [{"id": "17841400000000099", "username": "aratechnology.id"}]
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        assert req.url.host == "graph.facebook.com"
+        if req.url.path.endswith("/oauth/access_token"):
+            assert req.url.params["code"] == "UCODE" and req.url.params["client_secret"] == "app-secret"
+            body = {"access_token": "SUAT", "token_type": "bearer"}
+            if expires_in:
+                body["expires_in"] = expires_in
+            return httpx.Response(200, json=body)
+        if req.url.path.endswith("/me/assigned_instagram_accounts"):
+            if paged and "after" not in str(req.url):
+                return httpx.Response(200, json={"data": accounts[:1], "paging": {
+                    "next": "https://graph.facebook.com/v23.0/me/assigned_instagram_accounts?after=X&access_token=SUAT"}})
+            return httpx.Response(200, json={"data": accounts[1:] if paged else accounts})
+        if req.url.params.get("fields") == "username":
+            return httpx.Response(200, json={"username": "dari_profil"})
+        return httpx.Response(404)
+
+    return httpx.Client(transport=httpx.MockTransport(handler)), calls
+
+
+def test_finish_unified_registers_account_and_stores_non_expiring_token(seed, as_role, db, monkeypatch):
+    monkeypatch.setenv("IG_FERNET_KEYS", K1)
+    c = as_role("app_iggw")
+    http, _ = mock_unified()
+    out = finish_unified(c, http, app_id="942", app_secret="app-secret", code="UCODE#_")
+    assert len(out) == 1 and out[0]["username"] == "aratechnology.id" and out[0]["expires_at"] is None
+    row = db.execute("SELECT brand_id, login_path FROM ig_accounts WHERE ig_user_id='17841400000000099'").fetchone()
+    assert row == (seed["brand"], "facebook")
+    assert get_token(c, out[0]["ig_account_id"]) == "SUAT"
+    # token tanpa kedaluwarsa tidak ikut refresh harian
+    assert refresh_due(c, http) == []
+
+
+def test_finish_unified_updates_existing_account_and_follows_paging(seed, as_role, db, monkeypatch):
+    monkeypatch.setenv("IG_FERNET_KEYS", K1)
+    c = as_role("app_iggw")
+    accts = [{"id": "17841400000000001", "username": "aratechnology"}, {"id": "555", "username": None}]
+    http, _ = mock_unified(accounts=accts, paged=True, expires_in=5184000)
+    out = finish_unified(c, http, app_id="942", app_secret="app-secret", code="UCODE")
+    assert [a["ig_account_id"] for a in out][0] == seed["ig"]  # baris lama dipakai, tidak dobel
+    assert out[1]["username"] == "dari_profil" and out[0]["expires_at"] is not None
+    assert db.execute("SELECT login_path FROM ig_accounts WHERE id=%s", (seed["ig"],)).fetchone()[0] == "facebook"
+
+
+def test_finish_unified_without_shared_account_fails(seed, as_role, monkeypatch):
+    monkeypatch.setenv("IG_FERNET_KEYS", K1)
+    http, _ = mock_unified(accounts=[])
+    with pytest.raises(ig.OAuthError, match="tidak ada akun Instagram"):
+        finish_unified(as_role("app_iggw"), http, app_id="942", app_secret="app-secret", code="UCODE")
+
+
+def test_iggw_cannot_delete_or_move_accounts(seed, as_role):
+    import psycopg
+    c = as_role("app_iggw")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        c.execute("DELETE FROM ig_accounts")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        c.execute("UPDATE ig_accounts SET brand_id = brand_id")
+
+
+def test_graph_host_by_login_path():
+    from app.ig_gateway.graph import GraphClient
+    assert ig.graph_host("facebook") == "https://graph.facebook.com"
+    assert ig.graph_host("instagram") == "https://graph.instagram.com"
+    assert GraphClient("t", host=ig.graph_host("facebook")).base.startswith("https://graph.facebook.com/")

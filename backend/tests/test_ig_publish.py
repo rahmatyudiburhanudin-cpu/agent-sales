@@ -88,7 +88,7 @@ def make_approval(env, *, n_images=1, kv=1, ig_user=IG_USER, keys=None, approve=
 
 
 def run(env, aid, graph):
-    return publish_approval(env["ig"], aid, media=env["store"], hmac_key=KEY, graph_factory=lambda tok: graph)
+    return publish_approval(env["ig"], aid, media=env["store"], hmac_key=KEY, graph_factory=lambda tok, **kw: graph)
 
 
 def job(env, aid):

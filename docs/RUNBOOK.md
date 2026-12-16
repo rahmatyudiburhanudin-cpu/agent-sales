@@ -60,3 +60,18 @@ python -m app.ops.backup download postgres/ara-20261216-020000.dump /tmp/db.dump
 3. Password DB per role: ganti `DB_PASSWORD_APP_*` (shared + service), redeploy cost-gateway (bootstrap `ALTER ROLE`).
 4. Password superuser Postgres Railway: ganti `POSTGRES_PASSWORD` di service Postgres **dan** pastikan `DATABASE_URL`
    pada cost-gateway ikut berubah (referensi `${{Postgres.DATABASE_URL}}`), lalu redeploy.
+5. **Meta App "ARA Sales Agent" (App ID 942165575554779)**: App Secret sempat tertulis di chat (2026-12-16) → sebelum
+   go-live: Meta → App settings → Basic → App secret → **Reset**, lalu set `META_APP_SECRET` baru di service **api** dan
+   **webhook-receiver**. Token IG (system-user) tidak ikut berubah.
+6. `IG_FERNET_KEYS` (api, staging): kunci enkripsi token IG. Bila hilang, token tidak bisa dibuka → cukup hubungkan
+   ulang akun (`oauth_cli start/finish`). Rotasi: `NEW,OLD` lalu `rotate_all`, lalu buang OLD.
+
+## 5. Menghubungkan akun Instagram (Unified login — Meta App baru)
+Meta App baru tidak lagi punya "Instagram login"; dipakai Unified login (Configuration ID di `META_LOGIN_CONFIG_ID`).
+1. `MSYS_NO_PATHCONV=1 railway ssh --service api -- python -m app.ig_gateway.oauth_cli start` → buka URL, login
+   Facebook admin, pilih akun Instagram ARA → halaman `/oauth/ig` menampilkan code.
+2. Dalam ±5 menit: `MSYS_NO_PATHCONV=1 railway ssh --service api -- python -m app.ig_gateway.oauth_cli finish --code <CODE>`
+   → akun didaftarkan ke `ig_accounts` (login_path `facebook`), token tersimpan terenkripsi, tidak kedaluwarsa.
+3. Publish otomatis baru aktif setelah `IG_GATEWAY_URL=http://127.0.0.1:8200` diset di service api (staging gabungan).
+   Sejak itu SETIAP konten yang disetujui langsung diposting ke Instagram (tanpa jadwal = segera).
+

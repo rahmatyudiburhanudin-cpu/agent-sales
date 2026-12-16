@@ -24,6 +24,7 @@ import psycopg
 from ara_common import verify_payload_hash
 
 from .graph import GraphClient, GraphError
+from .instagram_oauth import graph_host
 from .tokens import TokenUnavailable, get_token
 
 MAX_ATTEMPTS = 5
@@ -59,7 +60,7 @@ def _now(conn: psycopg.Connection):
 
 
 def publish_approval(conn: psycopg.Connection, approval_id: int, *, media: Any, hmac_key: bytes,
-                     graph_factory: Callable[[str], GraphClient] = GraphClient) -> dict[str, Any]:
+                     graph_factory: Callable[..., GraphClient] = GraphClient) -> dict[str, Any]:
     row = conn.execute("SELECT payload_json, payload_hash, knowledge_version FROM approvals WHERE id = %s",
                        (approval_id,)).fetchone()
     if row is None:
@@ -81,7 +82,7 @@ def publish_approval(conn: psycopg.Connection, approval_id: int, *, media: Any, 
                                  ).fetchone()[0]
     if last_material is not None and (kv or 0) < last_material:
         return _fail(conn, job_id, "KNOWLEDGE_STALE", f"versi {kv} < material {last_material}")
-    acc = conn.execute("SELECT id FROM ig_accounts WHERE ig_user_id = %s AND active",
+    acc = conn.execute("SELECT id, login_path FROM ig_accounts WHERE ig_user_id = %s AND active",
                        (payload.get("ig_account_id"),)).fetchone()
     if acc is None:
         return _fail(conn, job_id, "NO_IG_ACCOUNT", "akun IG pada payload tidak terdaftar/aktif")
@@ -94,7 +95,7 @@ def publish_approval(conn: psycopg.Connection, approval_id: int, *, media: Any, 
         if hashlib.sha256(media.get_bytes(k)).hexdigest() != k.split("/")[-1].split(".")[0]:
             return _fail(conn, job_id, "ASSET_MISMATCH", k)
     try:
-        graph = graph_factory(get_token(conn, acc[0]))
+        graph = graph_factory(get_token(conn, acc[0]), host=graph_host(acc[1]))
     except TokenUnavailable as e:
         return _fail(conn, job_id, "TOKEN_INVALID", str(e))
     ig_user, caption = payload["ig_account_id"], payload.get("text") or ""
