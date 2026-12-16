@@ -232,14 +232,15 @@ def telegram_approval_images(approval_id: int, telegram_user_id: int = Query(...
 
 
 def _approval_view(row) -> dict[str, Any]:
-    aid, subject_type, subject_id, payload, h, status, expires_at, decided_by_name, decided_at = row
+    aid, subject_type, subject_id, payload, h, status, expires_at, decided_by_name, decided_at, flags = row
     return {"id": aid, "subject_type": subject_type, "subject_id": subject_id, "payload": payload,
             "hash_prefix": h[:16], "status": status, "expires_at": expires_at.isoformat(),
-            "decided_by": decided_by_name, "decided_at": decided_at.isoformat() if decided_at else None}
+            "decided_by": decided_by_name, "decided_at": decided_at.isoformat() if decided_at else None,
+            "risk_flags": list(flags or [])}
 
 
 _APPROVAL_SQL = ("SELECT a.id, a.subject_type, a.subject_id, a.payload_json, a.payload_hash, a.status, a.expires_at, "
-                 "u.name, a.decided_at FROM approvals a LEFT JOIN users u ON u.id = a.decided_by WHERE a.id = %s")
+                 "u.name, a.decided_at, a.risk_flags FROM approvals a LEFT JOIN users u ON u.id = a.decided_by WHERE a.id = %s")
 
 
 @app.get("/internal/telegram/approval/{approval_id}", dependencies=[Depends(require_service_token)])

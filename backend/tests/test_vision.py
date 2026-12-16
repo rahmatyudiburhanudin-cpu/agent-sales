@@ -98,3 +98,19 @@ def test_names_from_photo_never_reach_caption(brief_with_photo, as_role):
     assert resume_run(make_ctx(conn, llm, None, knowledge="K", hmac_key=b"k", media=store), rid) == "AWAITING_APPROVAL"
     assert "Rahmat" not in llm.calls[2][1]                                  # nama tidak diteruskan ke Penulis
     assert "nama orang dari foto" in llm.calls[4][1]                        # QA lolos, tapi cek kode memaksa tulis ulang
+
+
+def test_photo_risk_flags_shown_to_approver(brief_with_photo, as_role, db):
+    from app.telegram_bot.approval import approval_message
+    make, store = brief_with_photo
+    conn = as_role("app_worker")
+    rid, _ = start_run(conn, make(True))
+    seen = dict(SEEN, nama_terlihat=["Budi Santoso"], data_internal_terlihat=True)
+    llm = FakeLLM(pembaca_foto=[seen], analis=[A], penulis=[D], qa=[OK])
+    resume_run(make_ctx(conn, llm, None, knowledge="K", hmac_key=b"k", media=store), rid)
+    flags = db.execute("SELECT risk_flags FROM approvals").fetchone()[0]
+    assert flags == ["foto_nama_terlihat", "foto_data_internal"]
+    text, _ = approval_message({"id": 1, "subject_id": 2, "status": "PENDING", "hash_prefix": "0" * 16,
+                                "expires_at": "2026-12-21T09:27:00+00:00", "payload": {"text": "x"},
+                                "risk_flags": flags})
+    assert "NAMA ORANG" in text and "DATA INTERNAL" in text

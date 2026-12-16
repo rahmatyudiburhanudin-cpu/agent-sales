@@ -52,5 +52,7 @@ pipeline/omzet, jumlah kontak) di "isi"/"ringkasan" — samarkan jadi umum ("nam
 Tulis nama orang yang terbaca HANYA di "nama_terlihat" (dipakai sistem untuk memastikan caption tidak menyebutnya).
 Tandai sensitif bila foto memuat data pribadi/customer yang berat (KTP, chat customer, dokumen klien, slip gaji).
 Jawab HANYA satu objek JSON valid, tanpa teks lain:
+Isi "data_internal_terlihat": true bila foto memperlihatkan angka bisnis internal (omzet, pipeline, jumlah staf/kontak,
+gaji) atau nama orang — gambar itu perlu di-blur/crop sebelum diposting.
 {{"foto": [{{"isi": "...", "fitur_terlihat": "...", "cocok_untuk": "..."}}], "ringkasan": "...", "nama_terlihat": ["..."],
-  "sensitif": false, "alasan_sensitif": ""}}"""
+  "data_internal_terlihat": false, "sensitif": false, "alasan_sensitif": ""}}"""

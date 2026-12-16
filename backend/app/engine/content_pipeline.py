@@ -158,11 +158,12 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
                 desc.append(line)
             # nama orang yang terbaca di foto TIDAK diteruskan ke penulis; dipakai cek privasi deterministik
             names_seen = [str(n).strip() for n in photos.get("nama_terlihat", []) if len(str(n).strip()) >= 3]
+            photo_flags = (["foto_nama_terlihat"] if names_seen else []) +                 (["foto_data_internal"] if photos.get("data_internal_terlihat") else [])
             brief += ("\n\nDESKRIPSI FOTO (dibaca AI; caption WAJIB sesuai isi foto, jangan menyebut hal yang tidak ada "
                       "di foto/knowledge):\n" + "\n".join(desc) + f"\nRingkasan: {photos.get('ringkasan', '')}")
 
         else:
-            names_seen = []
+            names_seen, photo_flags = [], []
 
         analysis = prev("analis")
         if analysis is None or step in ("BRIEF", "ANALYZING", "READING_IMAGES"):
@@ -202,7 +203,7 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
                             f"BRIEF:\n{brief}\n\nCAPTION:\n{caption}\n\nHASHTAG: {' '.join(tags)}")
             issues = [str(i) for i in verdict.get("issues", [])] + local
             if verdict.get("pass") is True and not local:
-                return _await_approval(ctx, run_id, cid, fmt, caption, tags, images)
+                return _await_approval(ctx, run_id, cid, fmt, caption, tags, images, photo_flags)
             draft = None
             if rewrites > MAX_REWRITES:
                 break
@@ -265,7 +266,7 @@ def _local_checks(caption: str, tags: list[str], banned: list[str]) -> list[str]
 
 
 def _await_approval(ctx: Ctx, run_id: int, cid: int, fmt: str, caption: str, tags: list[str],
-                    images: list[str]) -> str:
+                    images: list[str], risk_flags: list[str] | None = None) -> str:
     conn = ctx.conn
     ig = conn.execute("SELECT a.ig_user_id FROM ig_accounts a JOIN briefs b ON b.brand_id = a.brand_id "
                       "JOIN content_items c ON c.brief_id = b.id WHERE c.id = %s AND a.active ORDER BY a.id LIMIT 1",
@@ -277,10 +278,10 @@ def _await_approval(ctx: Ctx, run_id: int, cid: int, fmt: str, caption: str, tag
                      (caption, tags, images, cid))
         kv = conn.execute("SELECT knowledge_version FROM content_items WHERE id = %s", (cid,)).fetchone()[0]
         aid = conn.execute(
-            "INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, knowledge_version, status, "
-            "expires_at) VALUES ('content', %s, %s, %s, %s, 'PENDING', now() + %s) RETURNING id",
+            "INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, knowledge_version, risk_flags, "
+            "status, expires_at) VALUES ('content', %s, %s, %s, %s, %s, 'PENDING', now() + %s) RETURNING id",
             (cid, json.dumps(payload, ensure_ascii=False), payload_hash(payload, ctx.hmac_key), kv,
-             APPROVAL_TTL)).fetchone()[0]
+             list(risk_flags or []), APPROVAL_TTL)).fetchone()[0]
         _set_status(conn, run_id, cid, "AWAITING_APPROVAL")
     _notify(ctx, {"kind": "approval_request", "audience": "approver", "approval_id": aid, "subject_type": "content",
                   "content_id": cid})

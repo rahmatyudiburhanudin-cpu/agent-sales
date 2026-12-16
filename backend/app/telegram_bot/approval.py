@@ -23,6 +23,10 @@ if TYPE_CHECKING:
     from .main import ApiClient
 
 Rows = list[list[tuple[str, str]]]
+RISK_LABEL = {
+    "foto_nama_terlihat": "⚠️ Foto memperlihatkan NAMA ORANG — blur/crop sebelum diposting (caption sudah disamarkan).",
+    "foto_data_internal": "⚠️ Foto memperlihatkan DATA INTERNAL (angka bisnis/staf) — blur/crop atau pakai data demo.",
+}
 STATUS_LABEL = {"APPROVED": "✅ Disetujui", "REJECTED": "❌ Ditolak", "REVISION": "✏️ Diminta revisi",
                 "STALE": "⚠️ Kedaluwarsa (knowledge berubah)", "SUPERSEDED": "↪️ Digantikan versi baru",
                 "EXPIRED": "⌛ Lewat batas waktu"}
@@ -35,6 +39,9 @@ def approval_message(v: dict[str, Any]) -> tuple[str, Rows | None]:
     meta = (f"Format: {p.get('format', '-')} · Foto: {len(p.get('asset_keys') or [])} · "
             f"Berlaku s/d {exp:%d-%m-%Y %H:%M} WIB")
     text = f"{head}\n\n{p.get('text') or ''}\n\n{meta}"
+    warn = [RISK_LABEL[f] for f in v.get("risk_flags") or [] if f in RISK_LABEL]
+    if warn:
+        text += "\n\n" + "\n".join(warn)
     if v["status"] != "PENDING":
         who = f" oleh {v['decided_by']}" if v.get("decided_by") else ""
         return f"{text}\n\n{STATUS_LABEL.get(v['status'], v['status'])}{who}", None
