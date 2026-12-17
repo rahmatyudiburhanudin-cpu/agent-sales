@@ -75,3 +75,7 @@ Meta App baru tidak lagi punya "Instagram login"; dipakai Unified login (Configu
 3. Publish otomatis baru aktif setelah `IG_GATEWAY_URL=http://127.0.0.1:8200` diset di service api (staging gabungan).
    Sejak itu SETIAP konten yang disetujui langsung diposting ke Instagram (tanpa jadwal = segera).
 
+## 6. Mode TES balasan lead (koma) — staging saja
+- Aktif bila env `LEAD_TEST_AGENTS_UNTIL` (service api) berisi tanggal ≤ 31 hari ke depan; lewat tanggal → otomatis kembali ke Claude.
+- Matikan: `railway variables --service api --set LEAD_TEST_AGENTS_UNTIL=` (atau hapus variabel). **Wajib sebelum App Review / akun Meta Live.**
+

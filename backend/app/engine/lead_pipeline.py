@@ -33,6 +33,29 @@ DM_WINDOW = timedelta(hours=24)            # jendela balasan DM Instagram sejak 
 COMMENT_TTL = timedelta(days=7)            # balasan komentar publik: tanpa batas Meta; draf dianggap basi setelah 7 hari
 MAX_LEN = {"dm": 1000, "comment": 300}     # batas aman (DM Instagram maks 1000 karakter)
 QUALIFIED_SCORE = 70
+TEST_MAX_DAYS = 31
+
+
+def test_mode_until(today=None):
+    """Mode TES (staging): agent lead *_test (koma/deepseek) dipakai sampai tanggal env LEAD_TEST_AGENTS_UNTIL
+    (YYYY-MM-DD, WIB, maks 31 hari ke depan). Lewat tanggal / format salah / terlalu jauh → mati otomatis (Claude).
+    Hanya untuk app Meta mode Development (pesan dari akun tim, bukan data customer). Wajib mati sebelum App Review."""
+    import os
+    from datetime import date, datetime as dt
+    from zoneinfo import ZoneInfo
+    raw = os.environ.get("LEAD_TEST_AGENTS_UNTIL", "").strip()
+    if not raw:
+        return None
+    try:
+        until = date.fromisoformat(raw)
+    except ValueError:
+        return None
+    today = today or dt.now(ZoneInfo("Asia/Jakarta")).date()
+    return until if today <= until <= today + timedelta(days=TEST_MAX_DAYS) else None
+
+
+def _role(role: str) -> str:
+    return f"{role}_test" if test_mode_until() else role
 
 
 def _step(ctx: Ctx, run_id: int, lead_id: int, role: str, system: str, user: str) -> dict[str, Any]:
@@ -131,7 +154,7 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
     try:
         cls = None
         if note is None:
-            cls = _step(ctx, rid, lead_id, "lead_classifier", lp.system(lp.CLASSIFIER, brand=brand),
+            cls = _step(ctx, rid, lead_id, _role("lead_classifier"), lp.system(lp.CLASSIFIER, brand=brand),
                         lp.conversation(history, thread=thread, username=username))
             intent = str(cls.get("intent") or "lainnya")
             score = max(0, min(100, int(cls.get("score") or 0)))
@@ -143,7 +166,7 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
             row = conn.execute("SELECT intent, score FROM leads WHERE id = %s", (lead_id,)).fetchone()
             cls = {"intent": row[0], "score": row[1]}
         _set(conn, rid, "DRAFTING")
-        out = _step(ctx, rid, lead_id, "lead_responder",
+        out = _step(ctx, rid, lead_id, _role("lead_responder"),
                     lp.system(lp.RESPONDER, brand=brand, voice=voice, banned=banned, knowledge=ctx.knowledge),
                     lp.conversation(history, thread=thread, username=username, classification=cls, note=note))
     except BudgetBlocked as e:
@@ -181,6 +204,8 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
         int(cls.get("score") or 0) >= QUALIFIED_SCORE
     if escalate:
         flags.append("eskalasi_sales")
+    if test_mode_until():
+        flags.append("mode_tes")
 
     if thread == "dm":
         recipient = conn.execute("SELECT external_id FROM lead_identities WHERE lead_id = %s AND kind = 'dm_sender' "

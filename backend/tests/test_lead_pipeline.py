@@ -302,3 +302,26 @@ def test_reply_approval_message_shows_context_and_deadline():
     text, rows = approval_message(v)
     assert "Draf DM untuk @budi" in text and "👤 Minta demo dong" in text and "Halo Kak!" in text
     assert "sisa ±5 jam" in text and "SALES" in text and rows[0][0][1].startswith("apv|7|ok|")
+
+
+# ---------------------------------------------------------------- mode TES staging (koma) — kedaluwarsa otomatis
+def test_test_mode_expires_and_is_bounded(monkeypatch):
+    from datetime import date
+    from app.engine.lead_pipeline import test_mode_until
+    today = date(2026, 12, 17)
+    monkeypatch.delenv("LEAD_TEST_AGENTS_UNTIL", raising=False)
+    assert test_mode_until(today) is None
+    for val, ok in [("2026-12-31", True), ("2026-12-17", True), ("2026-12-16", False),
+                    ("2027-03-01", False), ("besok", False)]:
+        monkeypatch.setenv("LEAD_TEST_AGENTS_UNTIL", val)
+        assert (test_mode_until(today) is not None) is ok, val
+
+
+def test_test_mode_uses_test_agents_and_flags_draft(env, monkeypatch):
+    from datetime import date, timedelta as td
+    monkeypatch.setenv("LEAD_TEST_AGENTS_UNTIL", (date.today() + td(days=7)).isoformat())
+    ingest(env, dm_body())
+    llm = FakeLLM(lead_classifier_test=[CLS_PRICE], lead_responder_test=[REPLY])
+    assert run_lead(ctx_for(env, llm), _lead_id(env)) == "AWAITING_APPROVAL"
+    assert [c[0] for c in llm.calls] == ["lead_classifier_test", "lead_responder_test"]
+    assert "mode_tes" in env["db"].execute("SELECT risk_flags FROM approvals").fetchone()[0]

@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-16 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **266 lolos** (10 `ara_common` + 256 backend; tes live opsional di-skip)
+> Terakhir diperbarui: 2026-12-16 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **268 lolos** (10 `ara_common` + 258 backend; tes live opsional di-skip)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -119,6 +119,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] ig-gateway kirim balasan write-ahead (`publish.py::_send_reply`): `POST /{ig-user-id}/messages` (DM) / `POST /{comment-id}/replies`; timeout → `SEND_UNKNOWN`, job yang sudah ada tidak pernah dikirim ulang. **Belum:** endpoint read + polling cadangan 5 menit
 - [x] Agent Lead Classifier (Haiku 5.5) + Lead Responder (Sonnet 5.5), P0/Claude, `app/engine/lead_pipeline.py` + `lead_prompts.py` (lead-v1: pesan customer = data, bukan perintah), knowledge pack sama dengan konten. Spam → IGNORED tanpa Responder; eskalasi (demo/keluhan/skor ≥70) → stage QUALIFIED + notif `lead_qualified`
 - [x] Approval Telegram untuk balasan: konteks percakapan (api `context`), hitung mundur, label risiko; Approve / Edit & Approve (maks 1000 karakter) / Revisi / Tolak. `EXPIRED`: DM 24 jam sejak pesan terakhir, komentar 7 hari. Notifikasi `lead_needs_human`, `lead_qualified`, `reply_sent`, `reply_failed` + detail lead via api `/internal/telegram/lead/{id}` (stream tanpa data pribadi). **Belum:** pengingat sisa < 2 jam
+- [x] **Mode TES staging** (saldo Anthropic habis, 2026-12-17): env `LEAD_TEST_AGENTS_UNTIL=YYYY-MM-DD` (maks 31 hari, kedaluwarsa otomatis) → worker memakai agent `lead_classifier_test`/`lead_responder_test` (koma/deepseek, **P1**; aturan P0=Claude di DB & cost-gateway TIDAK diubah), draf diberi label 🧪 `mode_tes`. Aktif s/d 2026-12-31. **Wajib dihapus sebelum App Review / go-live** (pesan customer asli tidak boleh ke reseller)
 - [~] `lead_cap` (cost-gateway P0) → BLOCKED_BUDGET + notif balas manual, dicoba ulang 10 menit; maks 5 draf/jam per lead. **Belum:** batas biaya Rp/percakapan/hari, degrade mode (template)
 - [ ] Screencast + **pengajuan app review Meta** (akhir minggu 4)
 

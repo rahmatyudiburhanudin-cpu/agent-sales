@@ -27,6 +27,7 @@ RISK_LABEL = {
     "klaim_terlarang": "⚠️ Draf mengandung KLAIM TERLARANG brand — edit sebelum disetujui.",
     "terlalu_panjang": "⚠️ Draf dipotong karena melebihi batas panjang — periksa akhir kalimat.",
     "eskalasi_sales": "📞 Lead potensial / perlu tindak lanjut SALES (demo, penawaran, keluhan).",
+    "mode_tes": "🧪 MODE TES: draf dibuat model koma (bukan Claude). Hanya untuk akun tim — jangan untuk customer asli.",
     "foto_nama_terlihat": "⚠️ Foto memperlihatkan NAMA ORANG — blur/crop sebelum diposting (caption sudah disamarkan).",
     "foto_data_internal": "⚠️ Foto memperlihatkan DATA INTERNAL (angka bisnis/staf) — blur/crop atau pakai data demo.",
 }
