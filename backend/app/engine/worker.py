@@ -154,6 +154,46 @@ def lead_due(ctx: Ctx, now: float | None = None) -> list[tuple[int, str]]:
     return out
 
 
+def api_autopilot_caller():
+    """POST api /internal/autopilot/approve (token autopilot_token) atau None bila API_URL/token belum diset."""
+    url = os.environ.get("API_URL")
+    from app.core.secrets import get_secret
+    token = get_secret("autopilot_token", required=False)
+    if not url or not token:
+        return None
+
+    def call(approval_id: int) -> int:
+        import httpx
+        r = httpx.post(url.rstrip("/") + "/internal/autopilot/approve", json={"approval_id": approval_id},
+                       headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        return r.status_code
+    return call
+
+
+def autopilot_due(ctx: Ctx, call_api=None) -> list[tuple[int, int]]:
+    """Kandidat autopilot yang jedanya lewat & tidak diambil alih → diajukan ke api (yang memeriksa ulang)."""
+    from .lead_pipeline import autopilot_settings
+    enabled, delay_s, _cap = autopilot_settings(ctx.conn)
+    if not enabled:
+        return []
+    call_api = call_api or api_autopilot_caller()
+    if call_api is None:
+        return []
+    rows = ctx.conn.execute(
+        "SELECT a.id FROM approvals a JOIN pipeline_runs p ON p.id = a.subject_id AND p.status = 'AWAITING_APPROVAL' "
+        "WHERE a.subject_type = 'reply' AND a.status = 'PENDING' AND 'autopilot' = ANY(a.risk_flags) "
+        "AND a.created_at <= now() - make_interval(secs => %s) AND a.expires_at > now() "
+        "AND NOT EXISTS (SELECT 1 FROM autopilot_holds h WHERE h.approval_id = a.id) ORDER BY a.id LIMIT 10",
+        (delay_s,)).fetchall()
+    out = []
+    for (aid,) in rows:
+        try:
+            out.append((aid, call_api(aid)))
+        except Exception as e:  # noqa: BLE001 — api tidak terjangkau: dicoba lagi tick berikutnya
+            log.warning("autopilot %s: api error %s", aid, type(e).__name__)
+    return out
+
+
 def lead_decisions(ctx: Ctx, call_iggw=None) -> list[tuple[int, str]]:
     from .lead_pipeline import reply_decisions
     return reply_decisions(ctx, call_iggw or iggw_caller(), r=ctx.redis)
@@ -293,7 +333,8 @@ def retention_job(dsn: str, publisher: Publisher | None) -> bool:
 def tick(ctx: Ctx) -> dict[str, Any]:
     return {"briefs": new_briefs(ctx), "decisions": decided_approvals(ctx), "blocked": blocked_runs(ctx),
             "stale": stale_content(ctx), "published": scheduled_publish(ctx),
-            "lead_events": lead_events(ctx), "lead_runs": lead_due(ctx), "lead_replies": lead_decisions(ctx),
+            "lead_events": lead_events(ctx), "lead_runs": lead_due(ctx), "autopilot": autopilot_due(ctx),
+            "lead_replies": lead_decisions(ctx),
             "lead_blocked": lead_blocked(ctx)}
 
 

@@ -27,6 +27,7 @@ COMMANDS = [  # untuk tombol "Menu" bawaan Telegram (set_my_commands)
     ("brief", "Minta AI membuat konten, mis. /brief promosi website UMKM"),
     ("cost", "Pemakaian & sisa budget AI bulan ini"),
     ("setlimit", "Ubah limit budget (admin), mis. /setlimit total 500rb"),
+    ("autopilot", "Balasan DM otomatis: status / on / off (darurat)"),
     ("help", "Penjelasan semua fitur"),
 ]
 

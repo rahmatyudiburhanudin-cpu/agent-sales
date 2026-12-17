@@ -89,3 +89,36 @@ async def topup_cmd(api: "ApiClient", tg: int, args: list[str]) -> str:
         return _err(e, tg)
     return (f"✅ Top-up {args[0].lower()} ${usd} ({rupiah(idr)}) dicatat. "
             "Estimasi saldo terlihat di /cost; alert dikirim bila saldo menipis.")
+
+
+AUTOPILOT_HELP = ("Autopilot balasan DM/komentar:\n"
+                  "/autopilot — status\n"
+                  "/autopilot on — pertanyaan umum dibalas otomatis (setelah jeda, bisa diambil alih)\n"
+                  "/autopilot off — TOMBOL DARURAT: semua balasan kembali disetujui manual\n"
+                  "/autopilot jeda <detik> — jeda sebelum terkirim (30–900, default 90)")
+
+
+def autopilot_text(st: dict) -> str:
+    on = "🟢 AKTIF" if st.get("enabled") else "🔴 MATI (semua balasan manual)"
+    lines = [f"🤖 Autopilot balasan: {on}", f"Jeda pembatalan: {st.get('delay_s')} detik",
+             f"Batas otomatis per customer: {st.get('daily_cap_per_lead')}x / 24 jam"]
+    if "auto_sent_24h" in st:
+        lines.append(f"24 jam terakhir: {st['auto_sent_24h']} terkirim otomatis · {st.get('held_24h', 0)} diambil alih")
+    lines += ["", "Otomatis: salam, tanya layanan/lokasi/jam/portofolio, harga dari knowledge.",
+              "Selalu ke sales: keluhan, minta demo/penawaran, di luar knowledge, angka/klaim tak dikenal."]
+    return "\n".join(lines)
+
+
+async def autopilot_cmd(api: "ApiClient", tg: int, args: list[str]) -> str:
+    try:
+        if not args:
+            return autopilot_text(await api.autopilot(tg)) + "\n\n" + AUTOPILOT_HELP
+        cmd = args[0].lower()
+        if cmd in ("on", "off"):
+            st = await api.set_autopilot(tg, enabled=(cmd == "on"))
+            return autopilot_text(st)
+        if cmd == "jeda" and len(args) == 2 and args[1].isdigit():
+            return autopilot_text(await api.set_autopilot(tg, delay_s=int(args[1])))
+    except Exception as e:  # noqa: BLE001
+        return _err(e, tg)
+    return AUTOPILOT_HELP

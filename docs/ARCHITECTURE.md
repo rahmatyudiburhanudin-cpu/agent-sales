@@ -282,13 +282,13 @@ Aturan:
 - **Komentar publik dan DM** adalah thread berbeda dari lead yang sama. Balasan komentar bisa berupa balasan publik singkat, ditambah private reply.
 
 **Kebijakan human-in-the-loop:**
-- Default MVP: **semua** balasan dan posting wajib di-approve.
+- Default MVP: **semua** posting wajib di-approve; balasan lead: lihat autopilot di bawah (keputusan 2026-12-17).
 - **Tiga pilihan approver:** **Approve** (kirim draf apa adanya), **Edit & Approve** (ganti teks sendiri, lalu kirim), dan **Revisi** (kembalikan ke LLM dengan catatan). Edit & Approve adalah jalur tercepat untuk perubahan kecil, terutama saat dikejar jendela 24 jam DM:
   - **Telegram:** approver membalas pesan bot dengan teks baru. Bot menampilkan pratinjau dan tombol "Kirim teks ini" supaya tidak terkirim tanpa sengaja.
   - **Dashboard:** kolom teks bisa diedit langsung di halaman Approvals.
   - Teks hasil edit mendapat `payload_hash` baru yang langsung disetujui atas nama approver tersebut (`edited_by_human = true`, masuk `audit_log`).
   - Teks hasil edit dicek dengan **pemeriksaan klaim terlarang berbasis aturan** (daftar kata/regex dari `brands.banned_claims`, tanpa LLM). Hasilnya peringatan, bukan pemblokiran.
-- [Nanti] *Auto-approve* untuk intent berisiko rendah (misalnya "jam operasional", "lokasi") dengan confidence ≥ 0.9, diatur di Settings. Tetap ada log, dan semuanya bisa ditarik kembali.
+- **[Keputusan 2026-12-17] Autopilot balasan lead** (menggantikan rencana auto-approve di atas). Pertanyaan umum (salam, tanya layanan/lokasi/jam/portofolio, harga yang ada di knowledge) **terkirim otomatis** setelah jeda pembatalan (default 90 detik; Telegram menampilkan "✋ Ambil alih"). **Selalu ke sales:** keluhan, minta demo/meeting/penawaran, siap beli, di luar knowledge, risiko sedang/tinggi, dan draf yang tertangkap pengaman. Syarat otomatis: (1) pemeriksaan kode — tanpa klaim terlarang, setiap angka ≥2 digit dan setiap tautan harus ada di knowledge, panjang dalam batas; (2) pemeriksa fakta LLM kedua (`lead_verifier`); (3) maks 3 balasan otomatis per lead per 24 jam. Keputusan tetap ditulis **api_role** (trigger tidak dilonggarkan) atas nama user sistem "Autopilot", `decided_via = 'auto_policy'`; api memeriksa ulang semua syarat secara independen dari worker (`app/api/autopilot.py`, `app/core/reply_policy.py`). Tombol darurat `/autopilot off` (admin). Default MATI. Kebijakan privasi perlu menyebut balasan otomatis oleh AI sebelum go-live.
 - **Human Agent tag** (perpanjangan jendela balasan) **tidak dipakai** sampai kebijakan Meta untuk draf AI yang di-approve manusia dipastikan.
 - **Degrade mode** (saat cost-gateway mati atau saldo provider habis):
   - Template netral yang **sudah di-approve sekali** di Settings (misalnya "Terima kasih, tim kami segera membalas") dikirim ke DM baru.

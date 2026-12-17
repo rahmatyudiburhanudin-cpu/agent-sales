@@ -72,7 +72,7 @@ def test_full_flow_brief_approve(env, db):
     assert db.execute("SELECT source, created_by FROM briefs WHERE id=%s", (bid,)).fetchone()[0] == "telegram"
 
     assert worker.tick(ctx)["briefs"] == ["AWAITING_APPROVAL"]
-    assert worker.tick(ctx) == {"briefs": [], "decisions": [], "blocked": [], "stale": [], "published": [], "lead_events": {}, "lead_runs": [], "lead_replies": [], "lead_blocked": 0}   # tidak diproses dua kali
+    assert worker.tick(ctx) == {"briefs": [], "decisions": [], "blocked": [], "stale": [], "published": [], "lead_events": {}, "lead_runs": [], "autopilot": [], "lead_replies": [], "lead_blocked": 0}   # tidak diproses dua kali
     ev = pub.events[-1]
     assert ev["kind"] == "approval_request"
 

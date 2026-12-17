@@ -101,6 +101,16 @@ class ApiClient:
     async def approval(self, telegram_user_id: int, approval_id: int) -> dict:
         return await self._get(f"/internal/telegram/approval/{approval_id}", telegram_user_id)
 
+    async def hold(self, telegram_user_id: int, approval_id: int) -> dict:
+        return await self._post("/internal/telegram/approval/hold",
+                                {"telegram_user_id": telegram_user_id, "approval_id": approval_id})
+
+    async def autopilot(self, telegram_user_id: int) -> dict:
+        return await self._get("/internal/telegram/autopilot", telegram_user_id)
+
+    async def set_autopilot(self, telegram_user_id: int, **kw) -> dict:
+        return await self._post("/internal/telegram/autopilot", {"telegram_user_id": telegram_user_id, **kw})
+
     async def lead(self, telegram_user_id: int, lead_id: int) -> dict:
         return await self._get(f"/internal/telegram/lead/{lead_id}", telegram_user_id)
 
@@ -395,7 +405,8 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
                 await fn(api, update.effective_user.id, list(context.args or [])))
         return _h
 
-    from .admin_cmds import adjust_cmd, markup_cmd, topup_cmd
+    from .admin_cmds import adjust_cmd, autopilot_cmd, markup_cmd, topup_cmd
+    application.add_handler(CommandHandler("autopilot", admin_cmd(autopilot_cmd), filters=private))
     application.add_handler(CommandHandler("markup", admin_cmd(markup_cmd), filters=private))
     application.add_handler(CommandHandler("adjust", admin_cmd(adjust_cmd), filters=private))
     application.add_handler(CommandHandler("topup", admin_cmd(topup_cmd), filters=private))

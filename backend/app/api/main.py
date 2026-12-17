@@ -261,10 +261,18 @@ def telegram_approval(approval_id: int, telegram_user_id: int = Query(...)) -> d
         if row is None:
             raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
         view = _approval_view(row)
-        if view["subject_type"] == "reply":  # konteks percakapan untuk approver (balasan lead)
-            lead = conn.execute("SELECT lead_id FROM pipeline_runs WHERE id = %s", (view["subject_id"],)).fetchone()
-            view["context"] = _lead_summary(conn, lead[0]) if lead else None
+        attach_reply_context(conn, view)
     return view
+
+
+def attach_reply_context(conn, view: dict[str, Any]) -> None:
+    """Balasan lead: konteks percakapan untuk approver + status autopilot."""
+    if view["subject_type"] != "reply":
+        return
+    lead = conn.execute("SELECT lead_id FROM pipeline_runs WHERE id = %s", (view["subject_id"],)).fetchone()
+    view["context"] = _lead_summary(conn, lead[0]) if lead else None
+    from .autopilot import attach
+    attach(conn, view)
 
 
 @app.get("/internal/telegram/lead/{lead_id}", dependencies=[Depends(require_service_token)])
@@ -414,3 +422,8 @@ def telegram_cost(telegram_user_id: int = Query(...)) -> dict[str, Any]:
         if user["role"] not in COST_ROLES:
             raise HTTPException(status_code=403, detail={"error": "FORBIDDEN_ROLE"})
         return cost_summary(conn)
+
+
+from .autopilot import router as _autopilot_router  # noqa: E402 — setelah semua helper di atas terdefinisi
+
+app.include_router(_autopilot_router)

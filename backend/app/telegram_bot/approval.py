@@ -27,6 +27,12 @@ RISK_LABEL = {
     "klaim_terlarang": "⚠️ Draf mengandung KLAIM TERLARANG brand — edit sebelum disetujui.",
     "terlalu_panjang": "⚠️ Draf dipotong karena melebihi batas panjang — periksa akhir kalimat.",
     "eskalasi_sales": "📞 Lead potensial / perlu tindak lanjut SALES (demo, penawaran, keluhan).",
+    "angka_tidak_dikenal": "⚠️ Ada ANGKA yang tidak ada di knowledge — cek harga/jumlah sebelum disetujui.",
+    "tautan_tidak_dikenal": "⚠️ Ada TAUTAN yang tidak ada di knowledge — cek sebelum disetujui.",
+    "di_luar_knowledge": "❓ Pertanyaan di luar knowledge — perlu jawaban dari tim/sales.",
+    "verifikasi_gagal": "⚠️ Pemeriksa fakta menemukan klaim yang tidak didukung knowledge.",
+    "risiko_tinggi": "⚠️ Percakapan berisiko (negosiasi/sensitif) — perlu penilaian manusia.",
+    "batas_autopilot": "ℹ️ Batas balasan otomatis harian untuk customer ini tercapai.",
     "mode_tes": "🧪 MODE TES: draf dibuat model koma (bukan Claude). Hanya untuk akun tim — jangan untuk customer asli.",
     "foto_nama_terlihat": "⚠️ Foto memperlihatkan NAMA ORANG — blur/crop sebelum diposting (caption sudah disamarkan).",
     "foto_data_internal": "⚠️ Foto memperlihatkan DATA INTERNAL (angka bisnis/staf) — blur/crop atau pakai data demo.",
@@ -75,6 +81,15 @@ def approval_message(v: dict[str, Any]) -> tuple[str, Rows | None]:
         who = f" oleh {v['decided_by']}" if v.get("decided_by") else ""
         return f"{text}\n\n{STATUS_LABEL.get(v['status'], v['status'])}{who}", None
     h, i = v["hash_prefix"], v["id"]
+    ap = v.get("autopilot") or {}
+    if ap and ap.get("enabled") and not ap.get("held"):
+        at = datetime.fromisoformat(ap["send_at"]).astimezone(ZoneInfo("Asia/Jakarta"))
+        text += (f"\n\n🤖 AUTOPILOT: terkirim otomatis ±{at:%H:%M} WIB bila tidak diambil alih "
+                 "(lolos pemeriksa fakta & aturan).")
+        return text, [[("✋ Ambil alih", f"apv|{i}|hold|{h}"), ("✅ Kirim sekarang", f"apv|{i}|ok|{h}")],
+                      [("📝 Edit & Setujui", f"apv|{i}|edit|{h}"), ("❌ Tolak", f"apv|{i}|no|{h}")]]
+    if ap.get("held"):
+        text += "\n\n✋ Diambil alih manusia — autopilot tidak mengirim draf ini."
     return text, [[("✅ Setujui", f"apv|{i}|ok|{h}"), ("✏️ Revisi (AI)", f"apv|{i}|rev|{h}")],
                   [("📝 Edit & Setujui", f"apv|{i}|edit|{h}"), ("❌ Tolak", f"apv|{i}|no|{h}")]]
 
@@ -152,6 +167,8 @@ async def handle_callback(api: "ApiClient", tg: int, data: str, user_data: dict,
             v = await api.edit_approve(tg, aid, h, body)
             text, _ = approval_message(v)
             return text.replace("menunggu persetujuan", "diedit manusia") + "\n(Versi lama digantikan.)", None
+        if kind == "apv" and action == "hold":
+            return approval_message(await api.hold(tg, aid))
         if action == "view":
             for k in ("revise", "edit", "edit_text"):
                 user_data.pop(k, None)

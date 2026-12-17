@@ -93,7 +93,8 @@ def format_notification(ev: dict[str, Any]) -> str | None:
         return (f"📞 Lead potensial #{ev['lead_id']} ({ev.get('intent', '-')}, skor {ev.get('score', '-')}).{info}\n"
                 "Draf balasan sudah dikirim untuk disetujui; tim sales sebaiknya menindaklanjuti.")
     if ev.get("kind") == "reply_sent":
-        return f"✅ Balasan {'DM' if ev.get('thread') == 'dm' else 'komentar'} ke lead #{ev['lead_id']} terkirim."
+        how = " otomatis (🤖 autopilot)" if ev.get("auto") else ""
+        return f"✅ Balasan {'DM' if ev.get('thread') == 'dm' else 'komentar'} ke lead #{ev['lead_id']} terkirim{how}."
     if ev.get("kind") == "reply_failed":
         what = "STATUS TIDAK PASTI (mungkin terkirim, mungkin tidak)" if ev.get("state") == "SEND_UNKNOWN" else "GAGAL"
         return (f"❌ Balasan ke lead #{ev['lead_id']} {what}: {ev.get('reason', '-')}\n"

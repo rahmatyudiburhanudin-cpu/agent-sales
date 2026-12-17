@@ -14,7 +14,7 @@ Kamu melanjutkan proyek **ARA Sales Agent**. Sebelum menulis kode apa pun:
 - Commit/push hanya bila user meminta. Sebelum commit, pastikan tidak ada secret di diff.
 
 ## Aturan yang tidak boleh dilanggar (dijaga juga oleh constraint/trigger DB)
-- **Human-in-the-loop wajib.** Tidak ada aksi keluar (post, DM, balas komentar) tanpa approval `APPROVED`. Hanya `api_role` yang boleh menulis status APPROVED/REJECTED.
+- **Human-in-the-loop wajib.** Tidak ada aksi keluar (post, DM, balas komentar) tanpa approval `APPROVED`. Hanya `api_role` yang boleh menulis status APPROVED/REJECTED. Pengecualian yang disetujui user (2026-12-17): **autopilot balasan lead** untuk pertanyaan umum — tetap lewat api_role atas nama user sistem "Autopilot" dengan pemeriksaan ulang di api (`app/api/autopilot.py`); lead penting tetap ke manusia. Jangan memperluas cakupannya tanpa persetujuan user.
 - **ig-gateway satu-satunya yang bisa membuka token Instagram; cost-gateway satu-satunya pemegang API key LLM berbayar.** Kedua container itu **tidak pernah** punya route publik.
 - **Semua panggilan LLM lewat cost-gateway** (reserve → panggil → settle). Jangan memanggil provider langsung dari worker/api.
 - **Balasan lead (P0, data customer) selalu Claude.** DeepSeek/kenari hanya untuk konten. kenari = reseller pihak ketiga → **tidak boleh menerima data customer atau rahasia internal**; knowledge publik perusahaan (`knowledge/`, dari website + portofolio) boleh.

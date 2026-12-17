@@ -21,6 +21,8 @@ from typing import Any, Callable
 import psycopg
 from ara_common import payload_hash
 
+from app.core import reply_policy
+
 from . import debounce, lead_prompts as lp
 from .content_pipeline import Ctx, _notify
 from .knowledge import current_version
@@ -194,18 +196,22 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
         _notify(ctx, {"kind": "lead_needs_human", "audience": "approver", "lead_id": lead_id,
                       "reason": "AI tidak menghasilkan balasan"})
         return "FAILED"
-    flags = []
-    if any(b and b.lower() in text.lower() for b in banned or []):
-        flags.append("klaim_terlarang")
+    action = "send_dm" if thread == "dm" else "reply_comment"
+    flags = reply_policy.code_flags(text, ctx.knowledge, banned, action=action)
     if len(text) > MAX_LEN[thread]:
-        flags.append("terlalu_panjang")
         text = text[:MAX_LEN[thread]]
     escalate = bool(out.get("eskalasi")) or (cls.get("intent") in ("minta_demo", "keluhan")) or \
         int(cls.get("score") or 0) >= QUALIFIED_SCORE
     if escalate:
         flags.append("eskalasi_sales")
+    if out.get("di_luar_knowledge"):
+        flags.append("di_luar_knowledge")
+    if str(cls.get("risiko") or "rendah") != "rendah":
+        flags.append("risiko_tinggi")
     if test_mode_until():
         flags.append("mode_tes")
+    if note is None and _autopilot_candidate(conn, lead_id, cls, flags):
+        flags += _verify(ctx, rid, lead_id, brand, history, text)
 
     if thread == "dm":
         recipient = conn.execute("SELECT external_id FROM lead_identities WHERE lead_id = %s AND kind = 'dm_sender' "
@@ -241,6 +247,46 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
                       "intent": cls.get("intent"), "score": cls.get("score"),
                       "info": str(out.get("info_untuk_sales") or "")[:300]})
     return "AWAITING_APPROVAL"
+
+
+def autopilot_settings(conn: psycopg.Connection) -> tuple[bool, int, int]:
+    """(enabled, delay_s, daily_cap_per_lead). Tabel belum ada / kosong → mati."""
+    try:
+        row = conn.execute("SELECT enabled, delay_s, daily_cap_per_lead FROM autopilot_settings WHERE id = 1").fetchone()
+    except psycopg.Error:
+        return False, 90, 3
+    return (bool(row[0]), int(row[1]), int(row[2])) if row else (False, 90, 3)
+
+
+def _auto_sent_today(conn: psycopg.Connection, lead_id: int) -> int:
+    return conn.execute(
+        "SELECT count(*) FROM approvals a JOIN pipeline_runs p ON p.id = a.subject_id WHERE a.subject_type = 'reply' "
+        "AND p.lead_id = %s AND a.decided_via = 'auto_policy' AND a.decided_at > now() - interval '24 hours'",
+        (lead_id,)).fetchone()[0]
+
+
+def _autopilot_candidate(conn: psycopg.Connection, lead_id: int, cls: dict, flags: list[str]) -> bool:
+    enabled, _delay, cap = autopilot_settings(conn)
+    if not enabled or str(cls.get("intent")) not in reply_policy.AUTO_INTENTS:
+        return False
+    if set(flags) & reply_policy.BLOCKING:
+        return False
+    if _auto_sent_today(conn, lead_id) >= cap:
+        flags.append("batas_autopilot")
+        return False
+    return True
+
+
+def _verify(ctx: Ctx, rid: int, lead_id: int, brand: str, history: list, text: str) -> list[str]:
+    """Pemeriksa kedua (LLM): semua klaim draf harus didukung knowledge. Gagal / error → manusia."""
+    try:
+        v = _step(ctx, rid, lead_id, _role("lead_verifier"), lp.system(lp.VERIFIER, brand=brand, knowledge=ctx.knowledge),
+                  lp.verify_input(history, text))
+    except LLMError:
+        return ["verifikasi_gagal"]
+    if v.get("lolos") is True and not v.get("klaim_tidak_didukung"):
+        return ["autopilot"]
+    return ["verifikasi_gagal"]
 
 
 def _now(conn: psycopg.Connection):
@@ -291,7 +337,7 @@ def _send(ctx: Ctx, rid: int, lead_id: int, aid: int, call_iggw: Callable[[int],
         return "SENDING"  # belum sampai ig-gateway; dicoba lagi tick berikutnya
     state, obj_id, err = job
     if state == "SENT":
-        payload, = conn.execute("SELECT payload_json FROM approvals WHERE id = %s", (aid,)).fetchone()
+        payload, via = conn.execute("SELECT payload_json, decided_via FROM approvals WHERE id = %s", (aid,)).fetchone()
         thread = "dm" if payload["action"] == "send_dm" else "comment"
         with conn.transaction():
             conn.execute("INSERT INTO messages (lead_id, thread, direction, text, ig_message_id) "
@@ -299,7 +345,8 @@ def _send(ctx: Ctx, rid: int, lead_id: int, aid: int, call_iggw: Callable[[int],
                          (lead_id, thread, payload["text"], obj_id or f"out:{aid}"))
             conn.execute("UPDATE leads SET stage = 'ENGAGED' WHERE id = %s AND stage = 'NEW'", (lead_id,))
             _set(conn, rid, "SENT", finished=True)
-        _notify(ctx, {"kind": "reply_sent", "audience": "approver", "lead_id": lead_id, "thread": thread})
+        _notify(ctx, {"kind": "reply_sent", "audience": "approver", "lead_id": lead_id, "thread": thread,
+                      "auto": via == "auto_policy"})
         return "SENT"
     if state in ("FAILED", "SEND_UNKNOWN"):
         _set(conn, rid, state, finished=True)
