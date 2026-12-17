@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-16 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **249 lolos** (10 `ara_common` + 239 backend; tes live opsional di-skip)
+> Terakhir diperbarui: 2026-12-16 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **266 lolos** (10 `ara_common` + 256 backend; tes live opsional di-skip)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -114,12 +114,12 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 ---
 
 ## Fase 1 — Lead (development mode) (§4.2, §11)
-- [ ] Konsumer `meta_events` + validasi (akun IG dikenal, `ig_message_id` unik, rate limit per pengirim)
-- [ ] Debounce ZSET + snapshot `last_message_id` + `SUPERSEDED`
-- [ ] ig-gateway read (komentar/DM) + kirim balasan write-ahead + polling cadangan
-- [ ] Agent Lead Classifier + Lead Responder (Claude), knowledge pack dari `knowledge/` + `pricing.yaml` (`kb sync`)
-- [ ] Approval Telegram (Approve / Edit & Approve / Revisi / Tolak), `EXPIRED` per jenis thread, eskalasi sales
-- [ ] `lead_cap` + jalur P0, batas per pengirim & per percakapan, degrade mode (template)
+- [x] Konsumer `meta_events` + validasi (`app/engine/meta_events.py`): XREADGROUP group `worker`, skema Pydantic (DM `messaging[]`, komentar `changes[field=comments]`), echo/komentar akun sendiri dilewati, akun IG harus dikenal, `ig_message_id` UNIQUE, rate limit 10 pesan/jam per lead (lebih → disimpan tanpa AI + notif sekali), pending dicoba ulang, event `kind=*` (data_deletion) dilewati
+- [x] Debounce ZSET + snapshot `snapshot_message_id` + `SUPERSEDED` (draf basi dibuang saat ada pesan lebih baru; pesan baru saat AWAITING_APPROVAL → approval lama SUPERSEDED, run baru)
+- [x] ig-gateway kirim balasan write-ahead (`publish.py::_send_reply`): `POST /{ig-user-id}/messages` (DM) / `POST /{comment-id}/replies`; timeout → `SEND_UNKNOWN`, job yang sudah ada tidak pernah dikirim ulang. **Belum:** endpoint read + polling cadangan 5 menit
+- [x] Agent Lead Classifier (Haiku 5.5) + Lead Responder (Sonnet 5.5), P0/Claude, `app/engine/lead_pipeline.py` + `lead_prompts.py` (lead-v1: pesan customer = data, bukan perintah), knowledge pack sama dengan konten. Spam → IGNORED tanpa Responder; eskalasi (demo/keluhan/skor ≥70) → stage QUALIFIED + notif `lead_qualified`
+- [x] Approval Telegram untuk balasan: konteks percakapan (api `context`), hitung mundur, label risiko; Approve / Edit & Approve (maks 1000 karakter) / Revisi / Tolak. `EXPIRED`: DM 24 jam sejak pesan terakhir, komentar 7 hari. Notifikasi `lead_needs_human`, `lead_qualified`, `reply_sent`, `reply_failed` + detail lead via api `/internal/telegram/lead/{id}` (stream tanpa data pribadi). **Belum:** pengingat sisa < 2 jam
+- [~] `lead_cap` (cost-gateway P0) → BLOCKED_BUDGET + notif balas manual, dicoba ulang 10 menit; maks 5 draf/jam per lead. **Belum:** batas biaya Rp/percakapan/hari, degrade mode (template)
 - [ ] Screencast + **pengajuan app review Meta** (akhir minggu 4)
 
 ## Fase 2 — Konten feed/carousel (§4.1, §4.4)

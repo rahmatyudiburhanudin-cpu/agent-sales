@@ -243,14 +243,39 @@ _APPROVAL_SQL = ("SELECT a.id, a.subject_type, a.subject_id, a.payload_json, a.p
                  "u.name, a.decided_at, a.risk_flags FROM approvals a LEFT JOIN users u ON u.id = a.decided_by WHERE a.id = %s")
 
 
+def _lead_summary(conn, lead_id: int, n: int = 5) -> dict[str, Any] | None:
+    row = conn.execute("SELECT username, intent, score, stage FROM leads WHERE id = %s", (lead_id,)).fetchone()
+    if row is None:
+        return None
+    msgs = conn.execute("SELECT direction, thread, coalesce(text, '[dihapus]') FROM messages WHERE lead_id = %s "
+                        "ORDER BY id DESC LIMIT %s", (lead_id, n)).fetchall()
+    return {"lead_id": lead_id, "username": row[0], "intent": row[1], "score": row[2], "stage": row[3],
+            "messages": [{"direction": d, "thread": t, "text": x[:500]} for d, t, x in reversed(msgs)]}
+
+
 @app.get("/internal/telegram/approval/{approval_id}", dependencies=[Depends(require_service_token)])
 def telegram_approval(approval_id: int, telegram_user_id: int = Query(...)) -> dict[str, Any]:
     with pooled(dsn(), autocommit=True) as conn:
         _approver(conn, telegram_user_id, "approval_view")
         row = conn.execute(_APPROVAL_SQL, (approval_id,)).fetchone()
-    if row is None:
+        if row is None:
+            raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
+        view = _approval_view(row)
+        if view["subject_type"] == "reply":  # konteks percakapan untuk approver (balasan lead)
+            lead = conn.execute("SELECT lead_id FROM pipeline_runs WHERE id = %s", (view["subject_id"],)).fetchone()
+            view["context"] = _lead_summary(conn, lead[0]) if lead else None
+    return view
+
+
+@app.get("/internal/telegram/lead/{lead_id}", dependencies=[Depends(require_service_token)])
+def telegram_lead(lead_id: int, telegram_user_id: int = Query(...)) -> dict[str, Any]:
+    """Ringkasan lead untuk notifikasi (stream notifications tidak memuat data pribadi; diambil di sini per user)."""
+    with pooled(dsn(), autocommit=True) as conn:
+        _approver(conn, telegram_user_id, "lead_view")
+        out = _lead_summary(conn, lead_id, n=3)
+    if out is None:
         raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
-    return _approval_view(row)
+    return out
 
 
 class DecideBody(BaseModel):
@@ -324,6 +349,8 @@ def telegram_edit_approve(body: EditApproveBody) -> dict[str, Any]:
             raise HTTPException(status_code=409, detail={"error": "HASH_MISMATCH"})
         if not verify_payload_hash(payload, h, key):
             raise HTTPException(status_code=409, detail={"error": "PAYLOAD_TAMPERED"})
+        if stype == "reply" and len(text) > 1000:  # batas DM Instagram
+            raise HTTPException(status_code=422, detail={"error": "TOO_LONG", "detail": "maks 1000 karakter"})
         banned = [b for (arr,) in conn.execute("SELECT banned_claims FROM brands") for b in arr]
         hits = [b for b in banned if b and b.lower() in text.lower()]
         if hits:

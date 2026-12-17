@@ -107,6 +107,76 @@ def blocked_runs(ctx: Ctx) -> list[str]:
     return [_with_run_lock(ctx, rid, lambda rid=rid: resume_run(ctx, rid)) for rid in ids]
 
 
+def iggw_caller():
+    """Pemanggil ig-gateway (POST /internal/publish) atau None bila IG_GATEWAY_URL belum diset."""
+    url = os.environ.get("IG_GATEWAY_URL")
+    if not url:
+        return None
+
+    def call(approval_id: int) -> dict:
+        import httpx
+        from app.core.secrets import get_secret
+        r = httpx.post(url.rstrip("/") + "/internal/publish", json={"approval_id": approval_id}, timeout=120,
+                       headers={"Authorization": f"Bearer {get_secret('iggw_service_token')}"})
+        r.raise_for_status()
+        return r.json()
+    return call
+
+
+# ---------------------------------------------------------------- lead (§4.2, §4.5)
+LOCK_LEAD = 740_000_000
+
+
+def lead_events(ctx: Ctx) -> dict[str, int]:
+    """Stream meta_events → messages + debounce. Nonaktif bila worker tanpa Redis."""
+    if ctx.redis is None:
+        return {}
+    from .meta_events import consume, ensure_group
+    ensure_group(ctx.redis)
+    return consume(ctx.conn, ctx.redis, consumer_name(), notify=lambda ev: _notify_safe(ctx, ev))
+
+
+def lead_due(ctx: Ctx, now: float | None = None) -> list[tuple[int, str]]:
+    """Percakapan yang sudah sepi ±75 dtk → run balasan (klasifikasi + draf)."""
+    if ctx.redis is None:
+        return []
+    from . import debounce
+    from .lead_pipeline import run_lead
+    out = []
+    for lead_id in debounce.pop_due(ctx.redis, now=now, limit=5):
+        if not _lock(ctx.conn, LOCK_LEAD, lead_id):
+            debounce.touch(ctx.redis, lead_id, window_s=10)
+            continue
+        try:
+            out.append((lead_id, run_lead(ctx, lead_id, r=ctx.redis)))
+        finally:
+            _unlock(ctx.conn, LOCK_LEAD, lead_id)
+    return out
+
+
+def lead_decisions(ctx: Ctx, call_iggw=None) -> list[tuple[int, str]]:
+    from .lead_pipeline import reply_decisions
+    return reply_decisions(ctx, call_iggw or iggw_caller(), r=ctx.redis)
+
+
+def lead_blocked(ctx: Ctx) -> int:
+    """Run lead BLOCKED_BUDGET > 10 menit: dibuat ulang lewat debounce (budget mungkin sudah dinaikkan)."""
+    if ctx.redis is None:
+        return 0
+    from . import debounce
+    rows = ctx.conn.execute("UPDATE pipeline_runs SET status = 'SUPERSEDED', finished_at = now() "
+                            "WHERE kind = 'lead' AND status = 'BLOCKED_BUDGET' "
+                            f"AND blocked_at < now() - interval '{BLOCKED_RETRY}' RETURNING lead_id").fetchall()
+    for (lead_id,) in rows:
+        debounce.touch(ctx.redis, lead_id, window_s=0)
+    return len(rows)
+
+
+def consumer_name() -> str:
+    import socket
+    return f"worker-{socket.gethostname()}"
+
+
 PUBLISH_RETRY_S = 60
 _publish_last_try: dict[int, float] = {}
 
@@ -114,17 +184,9 @@ _publish_last_try: dict[int, float] = {}
 def scheduled_publish(ctx: Ctx, call_iggw=None, now: float | None = None) -> list[tuple[int, str]]:
     """Konten SCHEDULED yang jadwalnya tiba → ig-gateway publish (§4.4); hasil dibaca dari publish_jobs.
     Aktif hanya bila IG_GATEWAY_URL diset (setelah Meta App + token IG siap)."""
-    url = os.environ.get("IG_GATEWAY_URL")
-    if call_iggw is None and not url:
-        return []
+    call_iggw = call_iggw or iggw_caller()
     if call_iggw is None:
-        def call_iggw(approval_id: int) -> dict:
-            import httpx
-            from app.core.secrets import get_secret
-            r = httpx.post(url.rstrip("/") + "/internal/publish", json={"approval_id": approval_id}, timeout=120,
-                           headers={"Authorization": f"Bearer {get_secret('iggw_service_token')}"})
-            r.raise_for_status()
-            return r.json()
+        return []
     now = now or time.time()
     rows = ctx.conn.execute(
         "SELECT c.id, a.id FROM content_items c JOIN LATERAL (SELECT id, status FROM approvals "
@@ -230,7 +292,9 @@ def retention_job(dsn: str, publisher: Publisher | None) -> bool:
 
 def tick(ctx: Ctx) -> dict[str, Any]:
     return {"briefs": new_briefs(ctx), "decisions": decided_approvals(ctx), "blocked": blocked_runs(ctx),
-            "stale": stale_content(ctx), "published": scheduled_publish(ctx)}
+            "stale": stale_content(ctx), "published": scheduled_publish(ctx),
+            "lead_events": lead_events(ctx), "lead_runs": lead_due(ctx), "lead_replies": lead_decisions(ctx),
+            "lead_blocked": lead_blocked(ctx)}
 
 
 def main() -> None:  # pragma: no cover - loop proses
@@ -249,6 +313,7 @@ def main() -> None:  # pragma: no cover - loop proses
         try:
             with psycopg.connect(os.environ["WORKER_DATABASE_URL"], autocommit=True) as conn:
                 ctx = make_ctx(conn, llm, publisher)
+                ctx.redis = redis.Redis.from_url(redis_url, socket_timeout=30) if redis_url else None
                 while True:
                     done = tick(ctx)
                     if kb_next is not None and time.time() >= kb_next:

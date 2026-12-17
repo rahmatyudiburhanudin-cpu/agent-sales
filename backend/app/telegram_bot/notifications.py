@@ -22,6 +22,19 @@ HEARTBEAT_KEY = "heartbeat:telegram-bot"
 Send = Callable[[int, str], Awaitable[Any]]
 
 
+LEAD_KINDS = ("lead_needs_human", "lead_qualified", "reply_sent", "reply_failed")
+
+
+def lead_suffix(lead: dict[str, Any]) -> str:
+    """Detail lead (diambil dari api per penerima, bukan dari stream) untuk notifikasi lead."""
+    who = f"@{lead['username']}" if lead.get("username") else "(username tidak diketahui)"
+    last = next((m for m in reversed(lead.get("messages") or []) if m["direction"] == "in"), None)
+    out = f"\nCustomer: {who}"
+    if last:
+        out += f"\nPesan terakhir ({'DM' if last['thread'] == 'dm' else 'komentar'}): {last['text'][:200]}"
+    return out
+
+
 def format_notification(ev: dict[str, Any]) -> str | None:
     if ev.get("kind") == "budget_alert":
         scope = SCOPE_LABEL.get(ev["scope"], ev["scope"])
@@ -72,6 +85,19 @@ def format_notification(ev: dict[str, Any]) -> str | None:
     if ev.get("kind") == "recon_mismatch":
         d = "; ".join(f"{x['scope']}: budget Rp{x['budget_spent_idr']} vs ledger Rp{x['ledger_idr']}" for x in ev["diffs"])
         return f"⚠️ Rekonsiliasi internal {ev['period']} tidak cocok: {d}. Cek log cost-gateway / adjustment terakhir."
+    if ev.get("kind") == "lead_needs_human":
+        return (f"🙋 Lead #{ev['lead_id']} perlu dibalas MANUAL: {ev.get('reason', '-')}\n"
+                "Buka DM/komentar di aplikasi Instagram @aratechnusantara.")
+    if ev.get("kind") == "lead_qualified":
+        info = f"\nKebutuhan: {ev['info']}" if ev.get("info") else ""
+        return (f"📞 Lead potensial #{ev['lead_id']} ({ev.get('intent', '-')}, skor {ev.get('score', '-')}).{info}\n"
+                "Draf balasan sudah dikirim untuk disetujui; tim sales sebaiknya menindaklanjuti.")
+    if ev.get("kind") == "reply_sent":
+        return f"✅ Balasan {'DM' if ev.get('thread') == 'dm' else 'komentar'} ke lead #{ev['lead_id']} terkirim."
+    if ev.get("kind") == "reply_failed":
+        what = "STATUS TIDAK PASTI (mungkin terkirim, mungkin tidak)" if ev.get("state") == "SEND_UNKNOWN" else "GAGAL"
+        return (f"❌ Balasan ke lead #{ev['lead_id']} {what}: {ev.get('reason', '-')}\n"
+                "Cek percakapan di aplikasi Instagram; sistem TIDAK mengirim ulang otomatis supaya tidak dobel.")
     if ev.get("kind") == "content_published":
         return f"✅ Konten #{ev['content_id']} sudah terposting di Instagram (media id {ev.get('ig_media_id') or '-'})."
     if ev.get("kind") == "publish_failed":

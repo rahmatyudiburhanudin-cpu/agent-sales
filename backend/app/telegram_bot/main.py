@@ -101,6 +101,9 @@ class ApiClient:
     async def approval(self, telegram_user_id: int, approval_id: int) -> dict:
         return await self._get(f"/internal/telegram/approval/{approval_id}", telegram_user_id)
 
+    async def lead(self, telegram_user_id: int, lead_id: int) -> dict:
+        return await self._get(f"/internal/telegram/lead/{lead_id}", telegram_user_id)
+
     async def edit_approve(self, telegram_user_id: int, approval_id: int, hash_prefix: str, text: str) -> dict:
         return await self._post("/internal/telegram/approval/edit-approve", {
             "telegram_user_id": telegram_user_id, "approval_id": approval_id, "hash_prefix": hash_prefix,
@@ -204,7 +207,7 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
         if redis_url:
             import redis.asyncio as aioredis
 
-            from .notifications import run_forever
+            from .notifications import LEAD_KINDS, run_forever
             # socket_timeout > block XREADGROUP (5 dtk); default redis-py 8 ~5 dtk → TimeoutError terus
             r = aioredis.Redis.from_url(redis_url, socket_timeout=30, socket_connect_timeout=10)
 
@@ -224,6 +227,13 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
                         except Exception as e:  # noqa: BLE001 — pratinjau gagal tidak menahan approval
                             log.warning("pratinjau foto gagal: %s", type(e).__name__)
                     return approval_message(view)
+                if ev.get("kind") in LEAD_KINDS and ev.get("lead_id"):
+                    from .notifications import format_notification, lead_suffix
+                    base = format_notification(ev)
+                    try:
+                        return base + lead_suffix(await api.lead(chat_id, ev["lead_id"])), None
+                    except Exception:  # noqa: BLE001 — detail lead gagal diambil: kirim teks dasar
+                        return None
                 return None
             tasks.append(asyncio.create_task(run_forever(r, consumer_name(), api.recipients, send, render)))
             log.info("pembaca stream notifications aktif")

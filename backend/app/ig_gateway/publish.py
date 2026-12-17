@@ -29,18 +29,21 @@ from .tokens import TokenUnavailable, get_token
 
 MAX_ATTEMPTS = 5
 PRESIGN_S = 7200
-TERMINAL = ("PUBLISHED", "FAILED")
+TERMINAL = ("PUBLISHED", "FAILED", "SENT", "SEND_UNKNOWN")
+REPLY_ACTIONS = ("send_dm", "reply_comment")
 
 
 def _job(conn: psycopg.Connection, approval_id: int, action: str) -> tuple:
+    """(id, send_state, container_id, ig_object_id, attempts, baru_dibuat)."""
     row = conn.execute("SELECT id, send_state, container_id, ig_object_id, attempts FROM publish_jobs "
                        "WHERE approval_id = %s", (approval_id,)).fetchone()
-    if row is None:
-        conn.execute("INSERT INTO publish_jobs (approval_id, action) VALUES (%s, %s) ON CONFLICT (approval_id) "
-                     "DO NOTHING", (approval_id, action))
-        row = conn.execute("SELECT id, send_state, container_id, ig_object_id, attempts FROM publish_jobs "
-                           "WHERE approval_id = %s", (approval_id,)).fetchone()
-    return row
+    if row is not None:
+        return (*row, False)
+    created = conn.execute("INSERT INTO publish_jobs (approval_id, action) VALUES (%s, %s) ON CONFLICT (approval_id) "
+                           "DO NOTHING RETURNING id", (approval_id, action)).fetchone()
+    row = conn.execute("SELECT id, send_state, container_id, ig_object_id, attempts FROM publish_jobs "
+                       "WHERE approval_id = %s", (approval_id,)).fetchone()
+    return (*row, created is not None)
 
 
 def _set(conn: psycopg.Connection, job_id: int, **cols: Any) -> None:
@@ -67,11 +70,13 @@ def publish_approval(conn: psycopg.Connection, approval_id: int, *, media: Any, 
         return {"state": "FAILED", "error": "NOT_FOUND"}
     payload, h, kv = row
     try:
-        job_id, state, container_id, ig_id, attempts = _job(conn, approval_id, payload.get("action", ""))
+        job_id, state, container_id, ig_id, attempts, created = _job(conn, approval_id, payload.get("action", ""))
     except psycopg.Error as e:  # trigger: bukan APPROVED / kedaluwarsa / dianonimkan / action beda
         return {"state": "REJECTED", "error": str(e).splitlines()[0][:120]}
     if state in TERMINAL:
         return {"state": state, "ig_media_id": ig_id}
+    if payload.get("action") in REPLY_ACTIONS:
+        return _send_reply(conn, job_id, payload, h, kv, created=created, hmac_key=hmac_key, graph_factory=graph_factory)
     if payload.get("action") != "publish_post":
         return _fail(conn, job_id, "UNSUPPORTED_ACTION")
 
@@ -146,3 +151,46 @@ def publish_approval(conn: psycopg.Connection, approval_id: int, *, media: Any, 
     except httpx.HTTPError as e:  # timeout/jaringan: TIDAK publish ulang buta — langkah berikut cek status container
         _set(conn, job_id, attempts=attempts + 1, last_error=f"network {type(e).__name__}")
         return {"state": "RETRY", "error": type(e).__name__}
+
+
+def _send_reply(conn: psycopg.Connection, job_id: int, payload: dict, h: str, kv: int | None, *, created: bool,
+                hmac_key: bytes, graph_factory: Callable[..., GraphClient]) -> dict[str, Any]:
+    """Kirim DM / balas komentar (§4.4). Tidak ada idempotency di API Meta → TIDAK PERNAH dikirim ulang otomatis:
+    job yang sudah ada (percobaan sebelumnya terputus) → SEND_UNKNOWN untuk dicek manusia."""
+    if not created:
+        _set(conn, job_id, send_state="SEND_UNKNOWN", finished_at=_now(conn),
+             last_error="percobaan kirim sebelumnya terputus; cek manual di Instagram (tidak dikirim ulang)")
+        return {"state": "SEND_UNKNOWN"}
+    if not verify_payload_hash(payload, h, hmac_key):
+        return _fail(conn, job_id, "HASH_MISMATCH", "isi approval berubah setelah disetujui")
+    acc = conn.execute("SELECT id, login_path FROM ig_accounts WHERE ig_user_id = %s AND active",
+                       (payload.get("ig_account_id"),)).fetchone()
+    if acc is None:
+        return _fail(conn, job_id, "NO_IG_ACCOUNT", "akun IG pada payload tidak terdaftar/aktif")
+    text, target = (payload.get("text") or "").strip(), payload.get("target") or {}
+    if not text:
+        return _fail(conn, job_id, "EMPTY_TEXT")
+    try:
+        graph = graph_factory(get_token(conn, acc[0]), host=graph_host(acc[1]))
+    except TokenUnavailable as e:
+        return _fail(conn, job_id, "TOKEN_INVALID", str(e))
+    try:
+        if payload["action"] == "send_dm":
+            if not target.get("recipient_id"):
+                return _fail(conn, job_id, "NO_TARGET")
+            msg_id = graph.send_dm(payload["ig_account_id"], str(target["recipient_id"]), text)
+        else:
+            if not target.get("comment_id"):
+                return _fail(conn, job_id, "NO_TARGET")
+            msg_id = graph.reply_comment(str(target["comment_id"]), text)
+    except GraphError as e:
+        return _fail(conn, job_id, "TOKEN_INVALID" if e.token_invalid else "GRAPH_ERROR", str(e))
+    except httpx.HTTPError as e:  # timeout: pesan MUNGKIN sudah terkirim → jangan kirim ulang
+        _set(conn, job_id, send_state="SEND_UNKNOWN", finished_at=_now(conn), last_error=f"network {type(e).__name__}")
+        return {"state": "SEND_UNKNOWN"}
+    _set(conn, job_id, send_state="SENT", ig_object_id=msg_id or None, finished_at=_now(conn), last_error=None,
+         attempts=1)
+    conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) "
+                 "VALUES ('ig-gateway', 'reply_sent', 'publish_job', %s, %s)",
+                 (job_id, json.dumps({"payload_hash": h, "action": payload["action"]})))
+    return {"state": "SENT", "ig_message_id": msg_id}

@@ -43,6 +43,7 @@ class Ctx:
     knowledge: str
     hmac_key: bytes
     media: Any = None  # MediaStore; dibuat dari env saat pertama dibutuhkan (mode /briefbaca)
+    redis: Any = None  # Redis worker: stream meta_events + debounce lead (None → pipeline lead nonaktif)
 
 
 def _brand(conn: psycopg.Connection, brand_id: int) -> tuple[str, str, list[str]]:

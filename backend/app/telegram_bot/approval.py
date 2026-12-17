@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 
 Rows = list[list[tuple[str, str]]]
 RISK_LABEL = {
+    "klaim_terlarang": "⚠️ Draf mengandung KLAIM TERLARANG brand — edit sebelum disetujui.",
+    "terlalu_panjang": "⚠️ Draf dipotong karena melebihi batas panjang — periksa akhir kalimat.",
+    "eskalasi_sales": "📞 Lead potensial / perlu tindak lanjut SALES (demo, penawaran, keluhan).",
     "foto_nama_terlihat": "⚠️ Foto memperlihatkan NAMA ORANG — blur/crop sebelum diposting (caption sudah disamarkan).",
     "foto_data_internal": "⚠️ Foto memperlihatkan DATA INTERNAL (angka bisnis/staf) — blur/crop atau pakai data demo.",
 }
@@ -32,13 +35,38 @@ STATUS_LABEL = {"APPROVED": "✅ Disetujui", "REJECTED": "❌ Ditolak", "REVISIO
                 "EXPIRED": "⌛ Lewat batas waktu"}
 
 
+INTENT_LABEL = {"tanya_harga": "tanya harga", "minta_demo": "minta demo/penawaran", "tanya_layanan": "tanya layanan",
+                "keluhan": "keluhan", "spam": "spam", "lainnya": "umum"}
+
+
+def _reply_text(v: dict[str, Any], exp: datetime) -> str:
+    """Approval balasan lead: siapa, pesan customer terakhir, draf, dan sisa waktu jendela balasan."""
+    p, ctx = v["payload"], v.get("context") or {}
+    channel = "DM" if p.get("action") == "send_dm" else "balasan komentar publik"
+    who = f"@{ctx['username']}" if ctx.get("username") else f"lead #{ctx.get('lead_id', '?')}"
+    lines = [f"💬 Draf {channel} untuk {who} (approval #{v['id']})"]
+    if ctx.get("intent"):
+        lines.append(f"Kategori: {INTENT_LABEL.get(ctx['intent'], ctx['intent'])} · skor {ctx.get('score', '-')}")
+    convo = list(ctx.get("messages") or [])[-4:]
+    if convo:
+        lines += ["", "Percakapan terakhir:"]
+        lines += [f"{'👤' if m['direction'] == 'in' else '🏢'} {m['text']}" for m in convo]
+    lines += ["", "✍️ Draf balasan:", p.get("text") or ""]
+    left = (exp - datetime.now(exp.tzinfo)).total_seconds() / 3600
+    lines += ["", f"Batas kirim: {exp:%d-%m-%Y %H:%M} WIB" + (f" (sisa ±{left:.0f} jam)" if 0 < left < 48 else "")]
+    return "\n".join(lines)
+
+
 def approval_message(v: dict[str, Any]) -> tuple[str, Rows | None]:
     p = v["payload"]
-    head = f"📝 Konten #{v['subject_id']} menunggu persetujuan (approval #{v['id']})"
     exp = datetime.fromisoformat(v["expires_at"]).astimezone(ZoneInfo("Asia/Jakarta"))
-    meta = (f"Format: {p.get('format', '-')} · Foto: {len(p.get('asset_keys') or [])} · "
-            f"Berlaku s/d {exp:%d-%m-%Y %H:%M} WIB")
-    text = f"{head}\n\n{p.get('text') or ''}\n\n{meta}"
+    if v.get("subject_type") == "reply":
+        text = _reply_text(v, exp)
+    else:
+        head = f"📝 Konten #{v['subject_id']} menunggu persetujuan (approval #{v['id']})"
+        meta = (f"Format: {p.get('format', '-')} · Foto: {len(p.get('asset_keys') or [])} · "
+                f"Berlaku s/d {exp:%d-%m-%Y %H:%M} WIB")
+        text = f"{head}\n\n{p.get('text') or ''}\n\n{meta}"
     warn = [RISK_LABEL[f] for f in v.get("risk_flags") or [] if f in RISK_LABEL]
     if warn:
         text += "\n\n" + "\n".join(warn)
@@ -63,6 +91,7 @@ def _err(e: Exception, telegram_user_id: int) -> str:
                 "PAYLOAD_TAMPERED": "⛔ Isi approval tidak cocok dengan hash. Ditolak demi keamanan; hubungi admin.",
                 "NOTE_REQUIRED": "Catatan revisi wajib diisi.",
                 "BANNED_CLAIM": "⛔ Teks mengandung klaim terlarang brand. Ubah lalu kirim ulang.",
+                "TOO_LONG": "⛔ Balasan DM maksimal 1000 karakter. Persingkat lalu kirim ulang.",
                 "NOT_FOUND": "Approval tidak ditemukan."}.get(e.error or "", "⚠️ Server bermasalah, coba lagi.")
     if isinstance(e, httpx.HTTPError):
         return "⚠️ Server tidak bisa dihubungi. Keputusan BELUM tersimpan."

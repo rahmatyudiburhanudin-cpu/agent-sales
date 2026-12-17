@@ -29,8 +29,9 @@ class GraphClient:
         self.http = http or httpx.Client(timeout=30)
         self.base = f"{host}/{GRAPH_VERSION}"
 
-    def _call(self, method: str, path: str, **params: Any) -> dict:
-        r = self.http.request(method, f"{self.base}/{path}", params={**params, "access_token": self.token})
+    def _call(self, method: str, path: str, *, json_body: dict | None = None, **params: Any) -> dict:
+        r = self.http.request(method, f"{self.base}/{path}", params={**params, "access_token": self.token},
+                              json=json_body)
         try:
             data = r.json()
         except ValueError:
@@ -65,3 +66,12 @@ class GraphClient:
 
     def publish(self, ig_user_id: str, container_id: str) -> str:
         return self._call("POST", f"{ig_user_id}/media_publish", creation_id=container_id)["id"]
+
+    # ------------------------------------------------------------ balasan lead (§4.4: tanpa idempotency → tanpa retry)
+    def send_dm(self, ig_user_id: str, recipient_id: str, text: str) -> str:
+        d = self._call("POST", f"{ig_user_id}/messages",
+                       json_body={"recipient": {"id": recipient_id}, "message": {"text": text}})
+        return str(d.get("message_id") or d.get("id") or "")
+
+    def reply_comment(self, comment_id: str, text: str) -> str:
+        return str(self._call("POST", f"{comment_id}/replies", message=text).get("id") or "")
