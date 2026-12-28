@@ -35,6 +35,8 @@ export default function DecisionPanel({
       if (r?.ok) {
         if (r.newId) router.push(`/approvals/${r.newId}`);
         else router.refresh();
+      } else if (r?.error === "SESSION_EXPIRED") {
+        router.refresh(); // middleware merotasi token; user cukup menekan tombol lagi
       }
     });
   }
@@ -42,10 +44,11 @@ export default function DecisionPanel({
   const limit = isReply ? 1000 : 2200;
   const errorText = result && !result.ok ? (ERROR_TEXT[result.error ?? ""] ?? `Gagal: ${result.error}`) : null;
   const detail =
-    result && !result.ok && Array.isArray(result.detail) ? ` (${(result.detail as string[]).join(", ")})` : "";
+    result && !result.ok && Array.isArray(result.detail) ? `: ${(result.detail as string[]).join(", ")}` : "";
+  const stale = result && !result.ok && ["ALREADY_DECIDED", "HASH_MISMATCH", "EXPIRED"].includes(result.error ?? "");
 
   return (
-    <section className="rounded-lg border border-slate-200 bg-white p-4 text-sm">
+    <section className="rounded-xl border border-slate-200 bg-white p-4 text-sm">
       <h2 className="font-medium text-slate-900">Keputusan</h2>
 
       {mode === "idle" && (
@@ -149,6 +152,11 @@ export default function DecisionPanel({
         <p role="alert" className="mt-3 rounded-md bg-red-50 px-3 py-2 text-red-700">
           {errorText}
           {detail}
+          {stale && (
+            <button onClick={() => router.refresh()} className="ml-2 font-medium underline">
+              Muat ulang
+            </button>
+          )}
         </p>
       )}
     </section>

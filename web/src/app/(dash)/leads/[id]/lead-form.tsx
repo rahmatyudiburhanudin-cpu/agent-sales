@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 
-import { ERROR_TEXT } from "@/lib/format";
+import { ERROR_TEXT, STAGE_LABEL } from "@/lib/format";
 import type { Assignable, LeadStage } from "@/lib/types";
 
 import { updateLeadAction, type LeadActionState } from "../actions";
@@ -22,7 +22,7 @@ export default function LeadForm({
 }) {
   const [state, action, pending] = useActionState<LeadActionState, FormData>(updateLeadAction, null);
   return (
-    <form action={action} className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 text-sm">
+    <form action={action} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-sm">
       <h2 className="font-medium text-slate-900">Kelola lead</h2>
       <input type="hidden" name="lead_id" value={leadId} />
       <label className="block text-slate-600">
@@ -34,7 +34,7 @@ export default function LeadForm({
         >
           {STAGES.map((s) => (
             <option key={s} value={s}>
-              {s}
+              {STAGE_LABEL[s]}
             </option>
           ))}
         </select>

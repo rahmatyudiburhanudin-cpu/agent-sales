@@ -206,3 +206,47 @@ def test_content_list_hides_eval(env):
     assert [i["caption_preview"] for i in items] == ["Post B", "Post A"]
     only = env["api"].get("/v1/content?status=PUBLISHED", headers=hdr(env, "viewer")).json()["items"]
     assert [i["status"] for i in only] == ["PUBLISHED"]
+
+
+# ------------------------------------------------------------------ paginasi, jumlah, ringkasan
+def test_pagination_offset_and_counts(env):
+    ids = [pending(env, text=f"item {i}", days=i + 1)[0] for i in range(3)]
+    p1 = env["api"].get("/v1/approvals?limit=2", headers=hdr(env, "viewer")).json()
+    assert [i["id"] for i in p1["items"]] == ids[:2] and p1["has_more"] is True
+    p2 = env["api"].get("/v1/approvals?limit=2&offset=2", headers=hdr(env, "viewer")).json()
+    assert [i["id"] for i in p2["items"]] == ids[2:] and p2["has_more"] is False
+    assert p1["counts"]["PENDING"] == 3 and p1["counts"]["APPROVED"] == 0
+    leads = env["api"].get("/v1/leads", headers=hdr(env, "viewer")).json()
+    assert leads["counts"]["NEW"] == 1 and leads["has_more"] is False
+
+
+def test_content_full_caption_and_counts(env):
+    long = "A" * 900
+    env["w"].execute("INSERT INTO content_items (format, caption, hashtags, status) "
+                     "VALUES ('feed', %s, '{#ara,#corevo}', 'SCHEDULED')", (long,))
+    body = env["api"].get("/v1/content", headers=hdr(env, "viewer")).json()
+    item = body["items"][0]
+    assert len(item["caption_preview"]) == 200 and item["caption"] == long
+    assert item["hashtags"] == ["#ara", "#corevo"] and body["counts"] == {"SCHEDULED": 1}
+
+
+def test_me_has_pending_badge_ignoring_expired(env):
+    pending(env)
+    old, _ = pending(env)
+    bypass(env, "UPDATE approvals SET expires_at = now() - interval '1 minute' WHERE id=%s", old)
+    assert env["api"].get("/v1/me", headers=hdr(env, "viewer")).json()["pending_approvals"] == 1
+
+
+def test_summary(env):
+    soon, _ = pending(env, subject_type="reply", text="balas segera", days=1)
+    pending(env, text="konten nanti", days=3)
+    env["db"].execute("UPDATE leads SET stage = 'QUALIFIED'")
+    env["w"].execute("INSERT INTO content_items (format, caption, status) VALUES ('feed','x','PUBLISHED'), "
+                     "('feed','y','EVAL')")
+    s = env["api"].get("/v1/summary", headers=hdr(env, "viewer")).json()
+    assert s["approvals"]["pending"] == 2 and s["approvals"]["by_type"] == {"reply": 1, "content": 1}
+    assert s["approvals"]["urgent"][0]["id"] == soon and s["approvals"]["urgent"][0]["preview"] == "balas segera"
+    assert s["leads"]["by_stage"]["QUALIFIED"] == 1 and s["leads"]["qualified_unassigned"] == 1
+    assert s["content"]["by_status"] == {"PUBLISHED": 1} and s["content"]["published_30d"] == 1
+    assert s["cost"]["month_total_idr"] == 0 and "budgets" in s["cost"]
+    assert env["api"].get("/v1/summary").status_code == 401

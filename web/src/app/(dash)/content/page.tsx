@@ -1,59 +1,87 @@
-import Link from "next/link";
-
+import { Empty, PAGE_SIZE, PageHeader, Pager, pageOf, Tabs } from "@/components/ui";
 import { apiGet } from "@/lib/api";
-import { badge, dateTime } from "@/lib/format";
-import type { ContentItem } from "@/lib/types";
+import { badge, CONTENT_LABEL, dateTime, label } from "@/lib/format";
+import type { ContentItem, Page } from "@/lib/types";
 
-const STATUSES = ["AWAITING_APPROVAL", "SCHEDULED", "PUBLISHING", "PUBLISHED", "PUBLISH_FAILED", "STALE", "REJECTED"];
+// Urutan tab mengikuti alur konten; status lain yang muncul di data tetap ditampilkan di belakang.
+const ORDER = ["AWAITING_APPROVAL", "SCHEDULED", "PUBLISHING", "PUBLISHED", "PUBLISH_FAILED", "STALE", "REJECTED"];
+const SAFE = /^[A-Z_]{2,32}$/;
 
-export default async function ContentPage({ searchParams }: { searchParams: Promise<{ status?: string }> }) {
-  const { status: raw } = await searchParams;
-  const status = STATUSES.find((s) => s === raw);
-  const { items } = await apiGet<{ items: ContentItem[] }>(
-    `/v1/content?limit=100${status ? `&status=${status}` : ""}`,
-  );
-  const pill = (active: boolean) =>
-    `rounded-md px-3 py-1 ${active ? "bg-slate-900 text-white" : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`;
+export default async function ContentPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ status?: string; page?: string }>;
+}) {
+  const sp = await searchParams;
+  const status = sp.status && SAFE.test(sp.status) ? sp.status : undefined;
+  const page = pageOf(sp.page);
+  const q = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE) });
+  if (status) q.set("status", status);
+  const data = await apiGet<Page<ContentItem>>(`/v1/content?${q}`);
+  const counts = data.counts as Record<string, number>;
+  const statuses = [...ORDER, ...Object.keys(counts).filter((k) => !ORDER.includes(k)).sort()];
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const href = (s?: string, p?: number) => {
+    const u = new URLSearchParams();
+    if (s) u.set("status", s);
+    if (p && p > 1) u.set("page", String(p));
+    const qs = u.toString();
+    return qs ? `/content?${qs}` : "/content";
+  };
 
   return (
     <div>
-      <h1 className="text-xl font-semibold">Content</h1>
-      <nav className="mt-4 flex flex-wrap gap-2 text-sm">
-        <Link href="/content" className={pill(!status)}>
-          Semua
-        </Link>
-        {STATUSES.map((s) => (
-          <Link key={s} href={`/content?status=${s}`} className={pill(status === s)}>
-            {s}
-          </Link>
-        ))}
-      </nav>
+      <PageHeader title="Content" desc="Konten feed/carousel dari brief Telegram, dari draf sampai terbit." />
+      <Tabs
+        items={[
+          { href: href(), label: "Semua", count: total, active: !status },
+          ...statuses.map((s) => ({ href: href(s), label: label(CONTENT_LABEL, s), count: counts[s] ?? 0, active: s === status })),
+        ]}
+      />
 
-      {items.length === 0 ? (
-        <p className="mt-8 text-sm text-slate-500">Belum ada konten.</p>
+      {data.items.length === 0 ? (
+        <Empty
+          title={status ? `Tidak ada konten berstatus ${label(CONTENT_LABEL, status)}` : "Belum ada konten"}
+          hint={
+            <>
+              Kirim <code>/brief …</code> (bisa dengan foto) ke bot Telegram; hasilnya muncul di sini dan di Approvals.
+            </>
+          }
+        />
       ) : (
-        <ul className="mt-4 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
-          {items.map((c) => (
-            <li key={c.id} className="px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                <span className="font-medium text-slate-700">#{c.id}</span>
-                <span>{c.format}</span>
-                <span className={badge(c.status)}>{c.status}</span>
-                {c.images > 0 && <span>{c.images} gambar</span>}
-                {c.ig_media_id && (
-                  <span className="text-emerald-700" title={`ig_media_id ${c.ig_media_id}`}>
-                    terbit di Instagram
-                  </span>
-                )}
-                <span className="ml-auto">
-                  {c.scheduled_at ? `jadwal ${dateTime(c.scheduled_at)}` : `dibuat ${dateTime(c.created_at)}`}
-                </span>
-              </div>
-              <p className="mt-1 line-clamp-2 text-sm text-slate-800">{c.caption_preview || "(belum ada caption)"}</p>
+        <ul className="mt-4 space-y-2">
+          {data.items.map((c) => (
+            <li key={c.id} className="rounded-xl border border-slate-200 bg-white">
+              <details className="group">
+                <summary className="cursor-pointer list-none px-4 py-3 hover:bg-slate-50">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="font-medium text-slate-700">#{c.id}</span>
+                    <span className="capitalize">{c.format}</span>
+                    <span className={badge(c.status)}>{label(CONTENT_LABEL, c.status)}</span>
+                    {c.images > 0 && <span>{c.images} gambar</span>}
+                    {c.ig_media_id && <span className="text-emerald-700">terbit di Instagram</span>}
+                    <span className="ml-auto">
+                      {c.scheduled_at ? `jadwal ${dateTime(c.scheduled_at)}` : `dibuat ${dateTime(c.created_at)}`}
+                    </span>
+                  </div>
+                  <p className="mt-1 line-clamp-2 break-words text-sm text-slate-800 group-open:hidden">
+                    {c.caption_preview || "(belum ada caption)"}
+                  </p>
+                  <p className="mt-1 hidden text-xs text-slate-400 group-open:block">Klik untuk menutup</p>
+                </summary>
+                <div className="border-t border-slate-100 px-4 py-3">
+                  <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">
+                    {c.caption || "(belum ada caption)"}
+                  </p>
+                  {c.hashtags.length > 0 && <p className="mt-2 break-words text-sm text-sky-700">{c.hashtags.join(" ")}</p>}
+                  <p className="mt-2 text-xs text-slate-400">{c.caption.length} karakter</p>
+                </div>
+              </details>
             </li>
           ))}
         </ul>
       )}
+      <Pager page={page} hasMore={data.has_more} hrefFor={(p) => href(status, p)} />
     </div>
   );
 }

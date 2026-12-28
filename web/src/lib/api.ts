@@ -2,24 +2,37 @@ import "server-only";
 
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
+import { cache } from "react";
 
-import { ACCESS_COOKIE, apiHeaders, apiUrl, type User } from "./session";
+import { ACCESS_COOKIE, apiHeaders, apiUrl } from "./session";
+import type { Me } from "./types";
+
+const TIMEOUT_MS = 10_000;
 
 async function accessToken(): Promise<string | undefined> {
   return (await cookies()).get(ACCESS_COOKIE)?.value;
 }
 
-/** GET ke api atas nama user yang login (server component). 401 → sesi dicabut → hapus cookie & ke /login. */
+/** GET ke api atas nama user yang login (server component).
+ *  401 → sesi dicabut → hapus cookie & ke /login · 404 → halaman not-found · lainnya → error boundary. */
 export async function apiGet<T>(path: string): Promise<T> {
   const token = await accessToken();
   if (!token) redirect("/login");
-  const r = await fetch(apiUrl(path), {
-    headers: apiHeaders({ authorization: `Bearer ${token}` }),
-    cache: "no-store",
-  });
+  let r: Response;
+  try {
+    r = await fetch(apiUrl(path), {
+      headers: apiHeaders({ authorization: `Bearer ${token}` }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (e) {
+    throw new Error(
+      e instanceof Error && e.name === "TimeoutError" ? "API_TIMEOUT" : "API_UNAVAILABLE",
+    );
+  }
   if (r.status === 401) redirect("/api/auth/expired");
   if (r.status === 404) notFound();
-  if (!r.ok) throw new Error(`api ${path} → ${r.status}`);
+  if (!r.ok) throw new Error(`API_ERROR_${r.status}`);
   return (await r.json()) as T;
 }
 
@@ -36,6 +49,7 @@ export async function apiMutate<T>(method: "POST" | "PATCH", path: string, body:
       headers: apiHeaders({ authorization: `Bearer ${token}`, "content-type": "application/json" }),
       body: JSON.stringify(body),
       cache: "no-store",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch {
     return { ok: false, status: 503, error: "API_UNAVAILABLE" };
@@ -51,6 +65,5 @@ export async function apiMutate<T>(method: "POST" | "PATCH", path: string, body:
   };
 }
 
-export function getMe(): Promise<User> {
-  return apiGet<User>("/v1/me");
-}
+/** Dipanggil layout DAN halaman; `cache` membuat api hanya dipanggil sekali per request. */
+export const getMe = cache((): Promise<Me> => apiGet<Me>("/v1/me"));

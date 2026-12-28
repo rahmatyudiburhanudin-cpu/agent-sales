@@ -218,4 +218,8 @@ def require_role(*roles: str) -> Callable[..., dict[str, Any]]:
 
 @router.get("/v1/me")
 def me(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
-    return user
+    """User + jumlah approval menunggu (badge navigasi) — satu panggilan per halaman dashboard."""
+    with pooled(_dsn(), autocommit=True) as conn:
+        pending = conn.execute("SELECT count(*) FROM approvals WHERE status = 'PENDING' AND expires_at > now()"
+                               ).fetchone()[0]
+    return {**user, "pending_approvals": pending}

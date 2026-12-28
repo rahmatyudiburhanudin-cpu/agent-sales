@@ -34,7 +34,7 @@ def _iso(v: Any) -> str | None:
 # ------------------------------------------------------------------ approvals
 @router.get("/v1/approvals")
 def list_approvals(status: str = Query(default="PENDING"), subject_type: str | None = Query(default=None),
-                   limit: int = Query(default=50, ge=1, le=200), before_id: int | None = Query(default=None),
+                   limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0, le=100_000),
                    _user: dict = Depends(current_user)) -> dict[str, Any]:
     if status not in APPROVAL_STATUSES:
         raise HTTPException(status_code=422, detail={"error": "BAD_STATUS"})
@@ -42,20 +42,20 @@ def list_approvals(status: str = Query(default="PENDING"), subject_type: str | N
     if subject_type:
         where.append("a.subject_type = %s")
         args.append(subject_type)
-    if before_id:
-        where.append("a.id < %s")
-        args.append(before_id)
     # antrean PENDING: yang paling cepat kedaluwarsa di atas; status lain: terbaru di atas
     order = "a.expires_at ASC, a.id ASC" if status == "PENDING" else "a.id DESC"
-    rows = conn_rows(
-        f"SELECT a.id, a.subject_type, a.subject_id, a.status, left(coalesce(a.payload_json->>'text', ''), 160), "
-        f"a.risk_flags, a.edited_by_human, a.created_at, a.expires_at, u.name, a.decided_via, a.decided_at "
-        f"FROM approvals a LEFT JOIN users u ON u.id = a.decided_by WHERE {' AND '.join(where)} "
-        f"ORDER BY {order} LIMIT %s", (*args, limit))
+    with pooled(dsn(), autocommit=True) as conn:
+        rows = conn.execute(
+            f"SELECT a.id, a.subject_type, a.subject_id, a.status, left(coalesce(a.payload_json->>'text', ''), 160), "
+            f"a.risk_flags, a.edited_by_human, a.created_at, a.expires_at, u.name, a.decided_via, a.decided_at "
+            f"FROM approvals a LEFT JOIN users u ON u.id = a.decided_by WHERE {' AND '.join(where)} "
+            f"ORDER BY {order} LIMIT %s OFFSET %s", (*args, limit + 1, offset)).fetchall()
+        counts = dict(conn.execute("SELECT status, count(*) FROM approvals GROUP BY status").fetchall())
     return {"items": [{"id": r[0], "subject_type": r[1], "subject_id": r[2], "status": r[3], "preview": r[4],
                        "risk_flags": list(r[5] or []), "edited_by_human": r[6], "created_at": _iso(r[7]),
                        "expires_at": _iso(r[8]), "decided_by": r[9], "decided_via": r[10],
-                       "decided_at": _iso(r[11])} for r in rows]}
+                       "decided_at": _iso(r[11])} for r in rows[:limit]],
+            "has_more": len(rows) > limit, "counts": {k: counts.get(k, 0) for k in APPROVAL_STATUSES}}
 
 
 def conn_rows(sql: str, args: tuple) -> list[tuple]:
@@ -106,7 +106,7 @@ def web_edit_approve(approval_id: int, body: WebEditBody, user: dict = Depends(w
 # ------------------------------------------------------------------ leads
 @router.get("/v1/leads")
 def list_leads(stage: str | None = Query(default=None), assigned_to_me: bool = Query(default=False),
-               limit: int = Query(default=50, ge=1, le=200), before_id: int | None = Query(default=None),
+               limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0, le=100_000),
                user: dict = Depends(current_user)) -> dict[str, Any]:
     if stage is not None and stage not in LEAD_STAGES:
         raise HTTPException(status_code=422, detail={"error": "BAD_STAGE"})
@@ -117,18 +117,20 @@ def list_leads(stage: str | None = Query(default=None), assigned_to_me: bool = Q
     if assigned_to_me:
         where.append("l.assigned_to = %s")
         args.append(user["id"])
-    if before_id:
-        where.append("l.id < %s")
-        args.append(before_id)
-    rows = conn_rows(
-        f"SELECT l.id, l.username, l.intent, l.score, l.stage, l.assigned_to, u.name, l.last_inbound_at, "
-        f"l.created_at, l.anonymized_at IS NOT NULL "
-        f"FROM leads l LEFT JOIN users u ON u.id = l.assigned_to WHERE {' AND '.join(where)} "
-        f"ORDER BY l.id DESC LIMIT %s", (*args, limit))
+    with pooled(dsn(), autocommit=True) as conn:
+        # pesan masuk terbaru di atas (lead yang baru menghubungi paling penting)
+        rows = conn.execute(
+            f"SELECT l.id, l.username, l.intent, l.score, l.stage, l.assigned_to, u.name, l.last_inbound_at, "
+            f"l.created_at, l.anonymized_at IS NOT NULL "
+            f"FROM leads l LEFT JOIN users u ON u.id = l.assigned_to WHERE {' AND '.join(where)} "
+            f"ORDER BY l.last_inbound_at DESC NULLS LAST, l.id DESC LIMIT %s OFFSET %s",
+            (*args, limit + 1, offset)).fetchall()
+        counts = dict(conn.execute("SELECT stage, count(*) FROM leads GROUP BY stage").fetchall())
     return {"items": [{"id": r[0], "username": r[1], "intent": r[2], "score": r[3], "stage": r[4],
                        "assigned_to": {"id": r[5], "name": r[6]} if r[5] else None,
                        "last_inbound_at": _iso(r[7]), "created_at": _iso(r[8]), "anonymized": r[9]}
-                      for r in rows]}
+                      for r in rows[:limit]],
+            "has_more": len(rows) > limit, "counts": {k: counts.get(k, 0) for k in LEAD_STAGES}}
 
 
 @router.get("/v1/leads/{lead_id}")
@@ -196,19 +198,57 @@ def assignable_users(_user: dict = Depends(current_user)) -> dict[str, Any]:
 # ------------------------------------------------------------------ content
 @router.get("/v1/content")
 def list_content(status: str | None = Query(default=None, max_length=32),
-                 limit: int = Query(default=50, ge=1, le=200), before_id: int | None = Query(default=None),
+                 limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0, le=100_000),
                  _user: dict = Depends(current_user)) -> dict[str, Any]:
     where, args = ["c.status <> 'EVAL'"], []  # hasil uji massal (eval) tidak pernah tampil
     if status:
         where.append("c.status = %s")
         args.append(status)
-    if before_id:
-        where.append("c.id < %s")
-        args.append(before_id)
-    rows = conn_rows(
-        f"SELECT c.id, c.format, c.status, left(coalesce(c.caption, ''), 200), cardinality(c.asset_keys), "
-        f"c.scheduled_at, c.ig_media_id, c.created_at, c.brief_id "
-        f"FROM content_items c WHERE {' AND '.join(where)} ORDER BY c.id DESC LIMIT %s", (*args, limit))
+    with pooled(dsn(), autocommit=True) as conn:
+        rows = conn.execute(
+            f"SELECT c.id, c.format, c.status, left(coalesce(c.caption, ''), 200), cardinality(c.asset_keys), "
+            f"c.scheduled_at, c.ig_media_id, c.created_at, c.brief_id, coalesce(c.caption, ''), c.hashtags "
+            f"FROM content_items c WHERE {' AND '.join(where)} ORDER BY c.id DESC LIMIT %s OFFSET %s",
+            (*args, limit + 1, offset)).fetchall()
+        counts = dict(conn.execute("SELECT status, count(*) FROM content_items WHERE status <> 'EVAL' "
+                                   "GROUP BY status").fetchall())
     return {"items": [{"id": r[0], "format": r[1], "status": r[2], "caption_preview": r[3], "images": r[4],
                        "scheduled_at": _iso(r[5]), "ig_media_id": r[6], "created_at": _iso(r[7]),
-                       "brief_id": r[8]} for r in rows]}
+                       "brief_id": r[8], "caption": r[9], "hashtags": list(r[10] or [])} for r in rows[:limit]],
+            "has_more": len(rows) > limit, "counts": counts}
+
+
+# ------------------------------------------------------------------ ringkasan (beranda)
+@router.get("/v1/summary")
+def summary(_user: dict = Depends(current_user)) -> dict[str, Any]:
+    """Satu panggilan untuk beranda: antrean approval, lead per stage, konten per status, biaya bulan ini."""
+    from .cost_summary import cost_summary
+    with pooled(dsn(), autocommit=True) as conn:
+        pending = conn.execute(
+            "SELECT subject_type, count(*), min(expires_at) FROM approvals "
+            "WHERE status = 'PENDING' AND expires_at > now() GROUP BY subject_type").fetchall()
+        urgent = conn.execute(
+            "SELECT id, subject_type, left(coalesce(payload_json->>'text', ''), 120), expires_at, risk_flags "
+            "FROM approvals WHERE status = 'PENDING' AND expires_at > now() "
+            "ORDER BY expires_at ASC, id ASC LIMIT 5").fetchall()
+        stages = dict(conn.execute("SELECT stage, count(*) FROM leads WHERE anonymized_at IS NULL "
+                                   "GROUP BY stage").fetchall())
+        unassigned = conn.execute("SELECT count(*) FROM leads WHERE stage = 'QUALIFIED' AND assigned_to IS NULL "
+                                  "AND anonymized_at IS NULL").fetchone()[0]
+        content = dict(conn.execute("SELECT status, count(*) FROM content_items WHERE status <> 'EVAL' "
+                                    "GROUP BY status").fetchall())
+        published_30d = conn.execute("SELECT count(*) FROM content_items WHERE status = 'PUBLISHED' "
+                                     "AND created_at > now() - interval '30 days'").fetchone()[0]
+        cost = cost_summary(conn)
+    return {
+        "approvals": {"pending": sum(n for _t, n, _e in pending),
+                      "by_type": {t: n for t, n, _e in pending},
+                      "next_expiry": _iso(min((e for _t, _n, e in pending), default=None)),
+                      "urgent": [{"id": i, "subject_type": t, "preview": pv, "expires_at": _iso(e),
+                                  "risk_flags": list(f or [])} for i, t, pv, e, f in urgent]},
+        "leads": {"by_stage": {k: stages.get(k, 0) for k in LEAD_STAGES}, "qualified_unassigned": unassigned},
+        "content": {"by_status": content, "published_30d": published_30d},
+        "cost": {"period": cost["period"], "budgets": cost["budgets"],
+                 "month_total_idr": sum(g["cost_idr"] for g in cost["month_by_service"]),
+                 "month_by_service": cost["month_by_service"]},
+    }

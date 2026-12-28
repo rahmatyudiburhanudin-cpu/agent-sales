@@ -1,7 +1,12 @@
-// Bentuk data dari api /v1/* (backend/app/api/dashboard.py).
+// Bentuk data dari api /v1/* (backend/app/api/dashboard.py, auth.py).
+import type { User } from "./session";
+
+export type Me = User & { pending_approvals: number };
 
 export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED" | "REVISION" | "STALE" | "SUPERSEDED" | "EXPIRED";
 export type SubjectType = "script" | "content" | "reply" | "template";
+
+export type Page<T, K extends string = string> = { items: T[]; has_more: boolean; counts: Partial<Record<K, number>> };
 
 export type ApprovalItem = {
   id: number;
@@ -67,6 +72,8 @@ export type ContentItem = {
   format: "feed" | "carousel" | "reel";
   status: string;
   caption_preview: string;
+  caption: string;
+  hashtags: string[];
   images: number;
   scheduled_at: string | null;
   ig_media_id: string | null;
@@ -75,3 +82,20 @@ export type ContentItem = {
 };
 
 export type Assignable = { id: number; name: string; role: string };
+
+export type Summary = {
+  approvals: {
+    pending: number;
+    by_type: Partial<Record<SubjectType, number>>;
+    next_expiry: string | null;
+    urgent: { id: number; subject_type: SubjectType; preview: string; expires_at: string; risk_flags: string[] }[];
+  };
+  leads: { by_stage: Record<LeadStage, number>; qualified_unassigned: number };
+  content: { by_status: Record<string, number>; published_30d: number };
+  cost: {
+    period: string;
+    budgets: { scope: string; limit_idr: number; spent_idr: number; reserved_idr: number }[];
+    month_total_idr: number;
+    month_by_service: { key: string; calls: number; cost_idr: number }[];
+  };
+};
