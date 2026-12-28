@@ -321,3 +321,24 @@ def test_worker_gateway_down_retries_later(env):
     assert worker.scheduled_publish(ctx, call_iggw=down, now=1010.0) == []  # jeda retry
     g = FakeGraph()
     assert worker.scheduled_publish(ctx, call_iggw=lambda a: run(env, a, g), now=1100.0) == [(cid, "PUBLISHED")]
+
+
+def test_private_reply_sends_dm_to_commenter_once(env):
+    """Komentar → DM (Private Reply): recipient = comment_id; tanpa kirim ulang otomatis."""
+    payload = {"action": "private_reply", "ig_account_id": IG_USER, "target": {"comment_id": "c77"},
+               "text": "Halo Kak, info lengkap kami kirim di sini ya.", "asset_keys": []}
+    w = env["as_role"]("app_worker")
+    aid = w.execute("INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, status, expires_at) "
+                    "VALUES ('reply', 1, %s, %s, 'PENDING', now() + interval '1 day') RETURNING id",
+                    (json.dumps(payload), payload_hash(payload, KEY))).fetchone()[0]
+    env["as_role"]("app_api").execute("UPDATE approvals SET status='APPROVED', decided_by=%s WHERE id=%s",
+                                      (env["seed"]["approver"], aid))
+
+    class G(FakeGraph):
+        def private_reply(self, ig_user_id, comment_id, text):
+            self.calls.append(("private_reply", ig_user_id, comment_id, text))
+            return "mid-1"
+    g = G()
+    assert run(env, aid, g) == {"state": "SENT", "ig_message_id": "mid-1"}
+    assert g.calls == [("private_reply", IG_USER, "c77", payload["text"])]
+    assert run(env, aid, g)["state"] == "SENT" and len(g.calls) == 1   # tidak dikirim dua kali

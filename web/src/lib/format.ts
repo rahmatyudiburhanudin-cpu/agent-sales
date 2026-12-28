@@ -69,6 +69,9 @@ export const CONTENT_LABEL: Record<string, string> = {
   FAILED: "Gagal",
   BLOCKED_BUDGET: "Budget habis",
   ARCHIVED: "Diarsipkan",
+  CANCELLED: "Dibatalkan",
+  DELETING: "Sedang dihapus",
+  DELETED: "Dihapus dari IG",
 };
 
 export function label(map: Record<string, string>, key: string): string {
@@ -110,6 +113,11 @@ export const ERROR_TEXT: Record<string, string> = {
   SESSION_EXPIRED: "Sesi habis. Muat ulang halaman untuk masuk lagi.",
   API_UNAVAILABLE: "Server sedang tidak bisa dihubungi. Coba lagi sebentar.",
   BAD_ASSIGNEE: "User itu tidak bisa ditugasi lead.",
+  NOT_CANCELLABLE: "Konten sudah tidak terjadwal (mungkin sedang/sudah diposting). Muat ulang halaman.",
+  NOT_DELETABLE: "Konten belum/tidak berstatus terbit.",
+  ALREADY_DELETING: "Permintaan hapus konten ini sedang diproses.",
+  NOT_SYSTEM_CONTENT: "Bukan postingan buatan sistem; hapus manual lewat aplikasi Instagram.",
+  NO_PUBLISH_RECORD: "Catatan posting tidak ditemukan; hapus manual lewat aplikasi Instagram.",
   ANONYMIZED: "Data lead ini sudah dihapus (hak hapus).",
   NOT_FOUND: "Data tidak ditemukan; mungkin sudah dihapus.",
 };

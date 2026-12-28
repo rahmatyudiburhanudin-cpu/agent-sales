@@ -22,7 +22,12 @@ HEARTBEAT_KEY = "heartbeat:telegram-bot"
 Send = Callable[[int, str], Awaitable[Any]]
 
 
-LEAD_KINDS = ("lead_needs_human", "lead_qualified", "reply_sent", "reply_failed")
+HANDOFF_REASON = {"eskalasi_sales": "minta demo/penawaran/keluhan", "di_luar_knowledge": "di luar knowledge",
+                  "risiko_tinggi": "berisiko", "verifikasi_gagal": "jawaban AI tidak lolos cek fakta",
+                  "angka_tidak_dikenal": "angka tak dikenal", "tautan_tidak_dikenal": "tautan tak dikenal",
+                  "klaim_terlarang": "klaim terlarang", "terlalu_panjang": "terlalu panjang",
+                  "bukan_pertanyaan_umum": "bukan pertanyaan umum"}
+LEAD_KINDS = ("lead_needs_human", "lead_qualified", "reply_sent", "reply_failed", "comment_handoff")
 
 
 def lead_suffix(lead: dict[str, Any]) -> str:
@@ -104,6 +109,18 @@ def format_notification(ev: dict[str, Any]) -> str | None:
     if ev.get("kind") == "publish_failed":
         return (f"❌ Konten #{ev['content_id']} GAGAL diposting: {ev.get('reason', '-')}\n"
                 "Konten tidak diposting. Cek token IG / kuota / alasan di atas, lalu kirim ulang brief bila perlu.")
+    if ev.get("kind") == "comment_handoff":
+        why = ", ".join(HANDOFF_REASON.get(r, r) for r in ev.get("reasons") or [])
+        info = f"\nInfo untuk sales: {ev['info']}" if ev.get("info") else ""
+        return (f"📞 Komentar penting dari lead #{ev['lead_id']} ({why}).\n"
+                "DM serah-terima sudah dikirim otomatis ke orang tersebut — lanjutkan percakapan di DM Instagram."
+                + info)
+    if ev.get("kind") == "content_deleted":
+        return f"🗑 Konten #{ev['content_id']} sudah dihapus dari Instagram."
+    if ev.get("kind") == "delete_failed":
+        return (f"❌ Konten #{ev['content_id']} GAGAL dihapus dari Instagram: {ev.get('reason', '-')}\n"
+                "Postingan masih ada. Bila alasannya izin, tambahkan instagram_manage_contents di Meta App lalu "
+                "login ulang (oauth_cli); setelah itu ulangi /hapus.")
     if ev.get("kind") == "knowledge_updated":
         return (f"📚 Knowledge diperbarui (versi {ev['version']}, perubahan material). "
                 f"{ev['stale_content']} konten yang menunggu approval/terjadwal di-QA ulang dengan data baru; "

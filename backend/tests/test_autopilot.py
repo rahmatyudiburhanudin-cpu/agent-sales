@@ -189,3 +189,103 @@ def test_telegram_shows_autopilot_countdown_and_takeover():
     v["autopilot"]["held"] = True
     text, rows = approval_message(v)
     assert "Diambil alih" in text and rows[0][0][0] == "✅ Setujui"
+
+
+# ---------------------------------------------------------------- komentar → DM otomatis (keputusan 2026-12-28)
+from tests.test_lead_pipeline import CLS_DEMO, CLS_SPAM, comment_body  # noqa: E402
+
+
+@pytest.fixture()
+def comments_on(env):
+    env["db"].execute("UPDATE autopilot_settings SET enabled = false, comments_auto = true")  # autopilot DM mati
+    yield
+    env["db"].execute("UPDATE autopilot_settings SET comments_auto = true")
+
+
+def comment_draft(env, cls, reply=REPLY, verdict=OK, author="7001", cid="c1"):
+    for ev in meta_events.parse(comment_body(cid=cid, author=author)):
+        meta_events.ingest(env["w"], env["r"], ev)
+    lid = env["db"].execute("SELECT lead_id FROM lead_identities WHERE external_id=%s", (author,)).fetchone()[0]
+    llm = FakeLLM(lead_classifier=[cls], lead_responder=[reply], lead_verifier=[verdict])
+    status = run_lead(ctx_for(env, llm), lid)
+    row = env["db"].execute("SELECT id, risk_flags, payload_json FROM approvals ORDER BY id DESC LIMIT 1").fetchone()
+    return status, row, lid
+
+
+def test_comment_general_question_auto_dm_without_telegram_buttons(env, comments_on):
+    status, (aid, flags, p), _ = comment_draft(env, CLS_SVC)
+    assert status == "AWAITING_APPROVAL" and "autopilot" in flags
+    assert p["action"] == "private_reply" and p["text"] == REPLY["balasan"]
+    assert "approval_request" not in [e["kind"] for e in env["pub"].events]   # tidak ada tombol approval
+    age(env, aid)
+    r = approve(aid)   # autopilot DM mati, komentar tetap otomatis
+    assert r.status_code == 200 and r.json()["status"] == "APPROVED"
+
+
+def test_comment_important_gets_handoff_text_and_sales_notified(env, comments_on):
+    status, (aid, flags, p), lid = comment_draft(env, CLS_DEMO, reply=dict(REPLY, eskalasi=True,
+                                                                         info_untuk_sales="minta demo Corevo"))
+    assert status == "AWAITING_APPROVAL"
+    assert p["text"] == reply_policy.HANDOFF_TEXT and set(flags) == {"autopilot", reply_policy.HANDOFF_FLAG}
+    ev = [e for e in env["pub"].events if e["kind"] == "comment_handoff"][-1]
+    assert ev["lead_id"] == lid and "eskalasi_sales" in ev["reasons"] and ev["info"] == "minta demo Corevo"
+    assert "lead_qualified" not in [e["kind"] for e in env["pub"].events]      # tidak dobel
+    assert env["db"].execute("SELECT stage FROM leads WHERE id=%s", (lid,)).fetchone()[0] == "QUALIFIED"
+    age(env, aid)
+    assert approve(aid).json()["status"] == "APPROVED"
+
+
+def test_comment_ai_failing_fact_check_gets_handoff(env, comments_on):
+    _s, (_aid, flags, p), _ = comment_draft(env, CLS_SVC, verdict=BAD)
+    assert p["text"] == reply_policy.HANDOFF_TEXT and reply_policy.HANDOFF_FLAG in flags
+
+
+def test_comment_spam_ignored(env, comments_on):
+    status, _row, _ = comment_draft(env, CLS_SPAM)
+    assert status == "IGNORED"
+    assert env["db"].execute("SELECT count(*) FROM approvals").fetchone()[0] == 0
+
+
+def test_api_rejects_handoff_flag_with_other_text(env, comments_on):
+    """Worker dibobol: menandai teks karangan sebagai serah-terima → api menolak."""
+    from ara_common import payload_hash
+    _s, (aid, _f, p), _ = comment_draft(env, CLS_DEMO, reply=dict(REPLY, eskalasi=True))
+    run_id = env["db"].execute("SELECT subject_id FROM approvals WHERE id=%s", (aid,)).fetchone()[0]
+    env["db"].execute("UPDATE approvals SET status='SUPERSEDED' WHERE id=%s", (aid,))
+    bad = dict(p, text="Halo, kami beri diskon spesial!")
+    bid = env["w"].execute(
+        "INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, risk_flags, status, expires_at) "
+        "VALUES ('reply', %s, %s, %s, %s, 'PENDING', now() + interval '1 day') RETURNING id",
+        (run_id, json.dumps(bad), payload_hash(bad, KEY.encode()), ["autopilot", reply_policy.HANDOFF_FLAG])).fetchone()[0]
+    age(env, bid)
+    assert approve(bid).json()["detail"]["error"] == "HANDOFF_TEXT_MISMATCH"
+
+
+def test_comments_kill_switch(env, comments_on):
+    env["db"].execute("UPDATE autopilot_settings SET comments_auto = false")
+    status, (aid, flags, p), _ = comment_draft(env, CLS_SVC)
+    assert p["action"] == "private_reply" and "autopilot" not in flags       # draf AI menunggu approval manual
+    assert "approval_request" in [e["kind"] for e in env["pub"].events]
+
+
+def test_worker_autopilot_due_handles_comments_when_dm_autopilot_off(env, comments_on):
+    _s, (aid, _f, _p), _ = comment_draft(env, CLS_SVC)
+    _s2, (dm_aid, _f2), _ = draft(env, CLS_SVC, sender="9002", mid="m9")  # DM: autopilot DM mati → bukan kandidat
+    age(env, aid)
+    age(env, dm_aid)
+    calls = []
+    out = worker.autopilot_due(ctx_for(env, FakeLLM()), call_api=lambda a: calls.append(a) or 200)
+    assert calls == [aid] and out == [(aid, 200)]
+
+
+def test_bot_comment_toggle(env):
+    import asyncio
+    from app.telegram_bot.admin_cmds import autopilot_cmd
+
+    class Api:
+        async def set_autopilot(self, tg, **kw):
+            self.kw = kw
+            return {"enabled": False, "comments_auto": kw.get("comments_auto"), "delay_s": 90, "daily_cap_per_lead": 3}
+    a = Api()
+    text = asyncio.run(autopilot_cmd(a, 555, ["komentar", "off"]))
+    assert a.kw == {"comments_auto": False} and "Komentar → DM otomatis: 🔴" in text

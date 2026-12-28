@@ -95,17 +95,21 @@ AUTOPILOT_HELP = ("Autopilot balasan DM/komentar:\n"
                   "/autopilot — status\n"
                   "/autopilot on — pertanyaan umum dibalas otomatis (setelah jeda, bisa diambil alih)\n"
                   "/autopilot off — TOMBOL DARURAT: semua balasan kembali disetujui manual\n"
-                  "/autopilot jeda <detik> — jeda sebelum terkirim (30–900, default 90)")
+                  "/autopilot jeda <detik> — jeda sebelum terkirim (30–900, default 90)\n"
+                  "/autopilot komentar on|off — komentar IG dibalas otomatis lewat DM (default on); off = darurat")
 
 
 def autopilot_text(st: dict) -> str:
     on = "🟢 AKTIF" if st.get("enabled") else "🔴 MATI (semua balasan manual)"
-    lines = [f"🤖 Autopilot balasan: {on}", f"Jeda pembatalan: {st.get('delay_s')} detik",
+    com = "🟢 AKTIF" if st.get("comments_auto") else "🔴 MATI (balasan komentar disetujui manual)"
+    lines = [f"🤖 Autopilot balasan DM: {on}", f"💬 Komentar → DM otomatis: {com}",
+             f"Jeda pembatalan: {st.get('delay_s')} detik",
              f"Batas otomatis per customer: {st.get('daily_cap_per_lead')}x / 24 jam"]
     if "auto_sent_24h" in st:
         lines.append(f"24 jam terakhir: {st['auto_sent_24h']} terkirim otomatis · {st.get('held_24h', 0)} diambil alih")
     lines += ["", "Otomatis: salam, tanya layanan/lokasi/jam/portofolio, harga dari knowledge.",
-              "Selalu ke sales: keluhan, minta demo/penawaran, di luar knowledge, angka/klaim tak dikenal."]
+              "Selalu ke sales: keluhan, minta demo/penawaran, di luar knowledge, angka/klaim tak dikenal.",
+              "Komentar penting: otomatis dapat DM serah-terima (teks tetap) + notifikasi ke sales. Spam diabaikan."]
     return "\n".join(lines)
 
 
@@ -117,6 +121,8 @@ async def autopilot_cmd(api: "ApiClient", tg: int, args: list[str]) -> str:
         if cmd in ("on", "off"):
             st = await api.set_autopilot(tg, enabled=(cmd == "on"))
             return autopilot_text(st)
+        if cmd == "komentar" and len(args) == 2 and args[1].lower() in ("on", "off"):
+            return autopilot_text(await api.set_autopilot(tg, comments_auto=(args[1].lower() == "on")))
         if cmd == "jeda" and len(args) == 2 and args[1].isdigit():
             return autopilot_text(await api.set_autopilot(tg, delay_s=int(args[1])))
     except Exception as e:  # noqa: BLE001

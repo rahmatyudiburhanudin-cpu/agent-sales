@@ -73,5 +73,17 @@ class GraphClient:
                        json_body={"recipient": {"id": recipient_id}, "message": {"text": text}})
         return str(d.get("message_id") or d.get("id") or "")
 
+    def private_reply(self, ig_user_id: str, comment_id: str, text: str) -> str:
+        """Private Reply: DM ke orang yang berkomentar (recipient.comment_id). Meta: 1x per komentar, ≤ 7 hari."""
+        d = self._call("POST", f"{ig_user_id}/messages",
+                       json_body={"recipient": {"comment_id": comment_id}, "message": {"text": text}})
+        return str(d.get("message_id") or d.get("id") or "")
+
     def reply_comment(self, comment_id: str, text: str) -> str:
         return str(self._call("POST", f"{comment_id}/replies", message=text).get("id") or "")
+
+    # ------------------------------------------------------------ hapus postingan (izin instagram_manage_contents)
+    def delete_media(self, media_id: str) -> bool:
+        """DELETE /{ig-media-id}. Error code 100 = media tidak ada ATAU izin instagram_manage_contents belum
+        diberikan (Meta tidak membedakan) — pemanggil tidak boleh menganggapnya 'sudah terhapus'."""
+        return bool(self._call("DELETE", media_id).get("success", True))

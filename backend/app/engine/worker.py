@@ -172,9 +172,10 @@ def api_autopilot_caller():
 
 def autopilot_due(ctx: Ctx, call_api=None) -> list[tuple[int, int]]:
     """Kandidat autopilot yang jedanya lewat & tidak diambil alih → diajukan ke api (yang memeriksa ulang)."""
-    from .lead_pipeline import autopilot_settings
+    from .lead_pipeline import autopilot_settings, comments_auto
     enabled, delay_s, _cap = autopilot_settings(ctx.conn)
-    if not enabled:
+    comments = comments_auto(ctx.conn)   # komentar → DM otomatis: sakelar terpisah dari autopilot DM
+    if not enabled and not comments:
         return []
     call_api = call_api or api_autopilot_caller()
     if call_api is None:
@@ -183,8 +184,10 @@ def autopilot_due(ctx: Ctx, call_api=None) -> list[tuple[int, int]]:
         "SELECT a.id FROM approvals a JOIN pipeline_runs p ON p.id = a.subject_id AND p.status = 'AWAITING_APPROVAL' "
         "WHERE a.subject_type = 'reply' AND a.status = 'PENDING' AND 'autopilot' = ANY(a.risk_flags) "
         "AND a.created_at <= now() - make_interval(secs => %s) AND a.expires_at > now() "
+        "AND ((a.payload_json->>'action' = 'private_reply' AND %s) OR "
+        "     (coalesce(a.payload_json->>'action', '') <> 'private_reply' AND %s)) "
         "AND NOT EXISTS (SELECT 1 FROM autopilot_holds h WHERE h.approval_id = a.id) ORDER BY a.id LIMIT 10",
-        (delay_s,)).fetchall()
+        (delay_s, comments, enabled)).fetchall()
     out = []
     for (aid,) in rows:
         try:
@@ -238,7 +241,11 @@ def scheduled_publish(ctx: Ctx, call_iggw=None, now: float | None = None) -> lis
         if now - _publish_last_try.get(cid, 0) < PUBLISH_RETRY_S:
             continue
         _publish_last_try[cid] = now
-        ctx.conn.execute("UPDATE content_items SET status = 'PUBLISHING' WHERE id = %s AND status = 'SCHEDULED'", (cid,))
+        # atomik: kalau konten baru saja DIBATALKAN (api: SCHEDULED → CANCELLED), baris ini tidak cocok → lewati
+        took = ctx.conn.execute("UPDATE content_items SET status = 'PUBLISHING' WHERE id = %s "
+                                "AND status IN ('SCHEDULED', 'PUBLISHING') RETURNING id", (cid,)).fetchone()
+        if took is None:
+            continue
         try:
             call_iggw(aid)
         except Exception as e:  # noqa: BLE001 — ig-gateway down: dicoba lagi tick berikutnya
@@ -259,6 +266,57 @@ def scheduled_publish(ctx: Ctx, call_iggw=None, now: float | None = None) -> lis
         elif state == "FAILED":
             ctx.conn.execute("UPDATE content_items SET status = 'PUBLISH_FAILED' WHERE id = %s", (cid,))
             _notify_safe(ctx, {"kind": "publish_failed", "audience": "admin", "content_id": cid,
+                               "reason": (err or "")[:200]})
+        out.append((cid, state))
+    return out
+
+
+_delete_last_try: dict[int, float] = {}
+
+
+def delete_requests(ctx: Ctx, call_iggw=None, now: float | None = None) -> list[tuple[int, str]]:
+    """Permintaan hapus postingan (approval delete_media APPROVED, dibuat api atas nama user) → ig-gateway.
+    Konten: DELETING selama berjalan → DELETED, atau kembali PUBLISHED bila gagal (postingan masih ada)."""
+    call_iggw = call_iggw or iggw_caller()
+    if call_iggw is None:
+        return []
+    now = now or time.time()
+    # konten tertahan DELETING padahal tidak ada lagi permintaan aktif (kedaluwarsa) → kembali PUBLISHED
+    ctx.conn.execute(
+        "UPDATE content_items c SET status = 'PUBLISHED' WHERE c.status = 'DELETING' AND NOT EXISTS ("
+        " SELECT 1 FROM approvals a LEFT JOIN publish_jobs j ON j.approval_id = a.id"
+        " WHERE a.subject_type = 'content' AND a.subject_id = c.id AND a.status = 'APPROVED'"
+        " AND a.payload_json->>'action' = 'delete_media' AND a.expires_at > now()"
+        " AND (j.id IS NULL OR j.send_state IN ('PENDING_SEND', 'DELETED')))")
+    rows = ctx.conn.execute(
+        "SELECT a.id, (a.payload_json->>'content_id')::bigint FROM approvals a "
+        "LEFT JOIN publish_jobs j ON j.approval_id = a.id "
+        "WHERE a.subject_type = 'content' AND a.status = 'APPROVED' AND a.payload_json->>'action' = 'delete_media' "
+        "AND a.expires_at > now() AND (j.id IS NULL OR j.send_state = 'PENDING_SEND') ORDER BY a.id LIMIT 5"
+    ).fetchall()
+    out = []
+    for aid, cid in rows:
+        if now - _delete_last_try.get(aid, 0) < PUBLISH_RETRY_S:
+            continue
+        _delete_last_try[aid] = now
+        ctx.conn.execute("UPDATE content_items SET status = 'DELETING' WHERE id = %s AND status = 'PUBLISHED'", (cid,))
+        try:
+            call_iggw(aid)
+        except Exception as e:  # noqa: BLE001 — ig-gateway down: dicoba lagi tick berikutnya
+            log.warning("hapus konten %s: ig-gateway error %s", cid, type(e).__name__)
+            continue
+        job = ctx.conn.execute("SELECT send_state, last_error FROM publish_jobs WHERE approval_id = %s",
+                               (aid,)).fetchone()
+        if job is None:
+            continue
+        state, err = job
+        if state == "DELETED":
+            ctx.conn.execute("UPDATE content_items SET status = 'DELETED' WHERE id = %s", (cid,))
+            _notify_safe(ctx, {"kind": "content_deleted", "audience": "approver", "content_id": cid})
+        elif state == "FAILED":
+            ctx.conn.execute("UPDATE content_items SET status = 'PUBLISHED' WHERE id = %s AND status = 'DELETING'",
+                             (cid,))
+            _notify_safe(ctx, {"kind": "delete_failed", "audience": "approver", "content_id": cid,
                                "reason": (err or "")[:200]})
         out.append((cid, state))
     return out
@@ -332,7 +390,7 @@ def retention_job(dsn: str, publisher: Publisher | None) -> bool:
 
 def tick(ctx: Ctx) -> dict[str, Any]:
     return {"briefs": new_briefs(ctx), "decisions": decided_approvals(ctx), "blocked": blocked_runs(ctx),
-            "stale": stale_content(ctx), "published": scheduled_publish(ctx),
+            "stale": stale_content(ctx), "published": scheduled_publish(ctx), "deleted": delete_requests(ctx),
             "lead_events": lead_events(ctx), "lead_runs": lead_due(ctx), "autopilot": autopilot_due(ctx),
             "lead_replies": lead_decisions(ctx),
             "lead_blocked": lead_blocked(ctx)}

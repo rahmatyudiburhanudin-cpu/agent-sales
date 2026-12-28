@@ -79,3 +79,15 @@ Meta App baru tidak lagi punya "Instagram login"; dipakai Unified login (Configu
 - Aktif bila env `LEAD_TEST_AGENTS_UNTIL` (service api) berisi tanggal ≤ 31 hari ke depan; lewat tanggal → otomatis kembali ke Claude.
 - Matikan: `railway variables --service api --set LEAD_TEST_AGENTS_UNTIL=` (atau hapus variabel). **Wajib sebelum App Review / akun Meta Live.**
 
+
+## 7. Batalkan / hapus postingan (sejak 2026-12-28, migrasi 0013)
+- Telegram: `/hapus <nomor konten>` atau `/hapus <media id>` → tombol konfirmasi. Dashboard: Content → buka konten → "Batalkan posting" / "Hapus dari Instagram". Admin/approver; cukup satu orang.
+- Konten **Terjadwal** → Dibatalkan (tidak menyentuh Instagram). Konten **Terbit** → approval `delete_media` atas nama penekan tombol → worker → ig-gateway `DELETE /{media-id}` → status Dihapus + notifikasi. Gagal → status kembali Terbit + notifikasi alasan; boleh diulang.
+- **Hanya postingan buatan sistem** (ada di `content_items`). Postingan manual → `NOT_SYSTEM_CONTENT`, hapus lewat aplikasi Instagram.
+- **Prasyarat Meta (sekali):** Use cases → Instagram API → Permissions → tambah `instagram_manage_contents`; masukkan juga ke konfigurasi Facebook Login for Business (config `META_LOGIN_CONFIG_ID`); lalu login ulang `oauth_cli start/finish` agar token membawa izin baru. Tanpa ini hapus gagal dengan `NOT_DELETED` (Meta menjawab error 100, sama dengan "media tidak ada" — sengaja tidak dianggap sukses). Untuk akun Live, izin ini ikut App Review.
+
+## 8. Komentar → DM otomatis (sejak 2026-12-28)
+- Setiap komentar di postingan dibalas lewat **DM ke orang yang berkomentar** (Private Reply), tanpa approval Telegram. Pertanyaan umum dijawab AI; komentar penting/berisiko mendapat teks serah-terima tetap + notifikasi "📞 Komentar penting" ke sales (lanjutkan di DM Instagram). Spam diabaikan.
+- Tombol darurat: `/autopilot komentar off` (admin) → balasan komentar kembali menunggu approval manual. `/autopilot` menampilkan status keduanya.
+- Ubah teks serah-terima: edit `HANDOFF_TEXT` di `backend/app/core/reply_policy.py` (lewat commit/review), lalu deploy.
+- Meta: hanya dalam 7 hari sejak komentar dan satu kali per komentar. Mode Development: hanya akun ber-role di app yang memicu webhook.

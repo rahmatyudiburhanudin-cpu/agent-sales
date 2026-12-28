@@ -64,7 +64,9 @@ def sync(conn: psycopg.Connection, *, minor: bool = False, directory: Path | str
             stale["approvals"] = conn.execute(
                 "UPDATE approvals SET status = 'STALE' WHERE subject_type = 'content' AND status IN ('PENDING', 'APPROVED') "
                 "AND coalesce(knowledge_version, 0) < %s AND NOT EXISTS (SELECT 1 FROM publish_jobs j "
-                "WHERE j.approval_id = approvals.id)", (version,)).rowcount
+                "WHERE j.approval_id = approvals.id) "
+                "AND coalesce(payload_json->>'action', '') <> 'delete_media'",  # hapus postingan tak bergantung knowledge
+                (version,)).rowcount
             stale["content"] = conn.execute(
                 "UPDATE content_items SET status = 'STALE' WHERE status IN ('AWAITING_APPROVAL', 'SCHEDULED') "
                 "AND coalesce(knowledge_version, 0) < %s", (version,)).rowcount

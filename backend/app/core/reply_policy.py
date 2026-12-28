@@ -18,7 +18,14 @@ AUTO_INTENTS = frozenset({"lainnya", "tanya_layanan", "tanya_harga"})   # salam/
 BLOCKING = frozenset({"klaim_terlarang", "terlalu_panjang", "eskalasi_sales", "angka_tidak_dikenal",
                       "tautan_tidak_dikenal", "di_luar_knowledge", "verifikasi_gagal", "risiko_tinggi",
                       "batas_autopilot"})
-MAX_LEN = {"send_dm": 1000, "reply_comment": 300}
+MAX_LEN = {"send_dm": 1000, "reply_comment": 300, "private_reply": 1000}
+
+# Komentar → DM otomatis (keputusan user 2026-12-28). Komentar penting/berisiko (keluhan, minta demo/penawaran,
+# di luar knowledge, gagal pemeriksaan) TIDAK dijawab AI: dikirim teks serah-terima tetap ini (direview lewat git),
+# lalu sales diberi tahu. api memeriksa teksnya PERSIS sama sebelum menyetujui atas nama Autopilot.
+HANDOFF_FLAG = "komentar_serah_terima"
+HANDOFF_TEXT = ("Halo, terima kasih sudah berkomentar di postingan kami! 🙏 Tim ARA Technology akan segera "
+                "membantu Anda lewat DM ini. Silakan balas pesan ini bila ingin menambahkan detail kebutuhan Anda.")
 
 _NUM = re.compile(r"\d[\d.,]*\d|\d")
 _URL = re.compile(r"(?:https?://)?(?:www\.)?(?:[a-z0-9-]+\.)+(?:co\.id|id|com|net|org|io|run|app)(?:/[^\s)]*)?", re.I)
@@ -56,3 +63,8 @@ def code_flags(text: str, knowledge: str, banned: list[str] | None, *, action: s
 
 def eligible(flags: list[str] | set[str]) -> bool:
     return "autopilot" in set(flags) and not (set(flags) & BLOCKING)
+
+
+def handoff_ok(flags: list[str] | set[str], text: str) -> bool:
+    """Serah-terima komentar: hanya teks tetap HANDOFF_TEXT (bukan teks AI)."""
+    return HANDOFF_FLAG in set(flags) and (text or "").strip() == HANDOFF_TEXT

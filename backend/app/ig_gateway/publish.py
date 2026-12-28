@@ -29,8 +29,8 @@ from .tokens import TokenUnavailable, get_token
 
 MAX_ATTEMPTS = 5
 PRESIGN_S = 7200
-TERMINAL = ("PUBLISHED", "FAILED", "SENT", "SEND_UNKNOWN")
-REPLY_ACTIONS = ("send_dm", "reply_comment")
+TERMINAL = ("PUBLISHED", "FAILED", "SENT", "SEND_UNKNOWN", "DELETED")
+REPLY_ACTIONS = ("send_dm", "reply_comment", "private_reply")
 
 
 def _job(conn: psycopg.Connection, approval_id: int, action: str) -> tuple:
@@ -77,6 +77,8 @@ def publish_approval(conn: psycopg.Connection, approval_id: int, *, media: Any, 
         return {"state": state, "ig_media_id": ig_id}
     if payload.get("action") in REPLY_ACTIONS:
         return _send_reply(conn, job_id, payload, h, kv, created=created, hmac_key=hmac_key, graph_factory=graph_factory)
+    if payload.get("action") == "delete_media":
+        return _delete_media(conn, job_id, payload, h, attempts, hmac_key=hmac_key, graph_factory=graph_factory)
     if payload.get("action") != "publish_post":
         return _fail(conn, job_id, "UNSUPPORTED_ACTION")
 
@@ -153,6 +155,47 @@ def publish_approval(conn: psycopg.Connection, approval_id: int, *, media: Any, 
         return {"state": "RETRY", "error": type(e).__name__}
 
 
+def _delete_media(conn: psycopg.Connection, job_id: int, payload: dict, h: str, attempts: int, *, hmac_key: bytes,
+                  graph_factory: Callable[..., GraphClient]) -> dict[str, Any]:
+    """Hapus postingan buatan sistem (approval action delete_media). Hanya media_id dari payload yang di-hash.
+    Error code 100 TIDAK dianggap sukses (bisa berarti izin instagram_manage_contents belum ada) → FAILED, dicek manusia."""
+    if not verify_payload_hash(payload, h, hmac_key):
+        return _fail(conn, job_id, "HASH_MISMATCH", "isi approval berubah setelah disetujui")
+    media_id = str(payload.get("ig_media_id") or "").strip()
+    if not media_id.isdigit():
+        return _fail(conn, job_id, "NO_TARGET", "ig_media_id tidak valid")
+    acc = conn.execute("SELECT id, login_path FROM ig_accounts WHERE ig_user_id = %s AND active",
+                       (payload.get("ig_account_id"),)).fetchone()
+    if acc is None:
+        return _fail(conn, job_id, "NO_IG_ACCOUNT", "akun IG pada payload tidak terdaftar/aktif")
+    try:
+        graph = graph_factory(get_token(conn, acc[0]), host=graph_host(acc[1]))
+    except TokenUnavailable as e:
+        return _fail(conn, job_id, "TOKEN_INVALID", str(e))
+    try:
+        graph.delete_media(media_id)
+    except GraphError as e:
+        if e.token_invalid:
+            return _fail(conn, job_id, "TOKEN_INVALID", str(e))
+        if e.code == 100:
+            return _fail(conn, job_id, "NOT_DELETED", "media tidak ditemukan atau izin instagram_manage_contents "
+                                                     f"belum diberikan ({e})")
+        attempts += 1
+        if attempts >= MAX_ATTEMPTS:
+            return _fail(conn, job_id, "GRAPH_ERROR", str(e))
+        _set(conn, job_id, attempts=attempts, last_error=str(e)[:300])
+        return {"state": "RETRY", "error": str(e)[:120]}
+    except httpx.HTTPError as e:
+        _set(conn, job_id, attempts=attempts + 1, last_error=f"network {type(e).__name__}")
+        return {"state": "RETRY", "error": type(e).__name__}
+    _set(conn, job_id, send_state="DELETED", ig_object_id=media_id, finished_at=_now(conn), last_error=None,
+         attempts=attempts + 1)
+    conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) "
+                 "VALUES ('ig-gateway', 'media_deleted', 'publish_job', %s, %s)",
+                 (job_id, json.dumps({"payload_hash": h, "ig_media_id": media_id})))
+    return {"state": "DELETED", "ig_media_id": media_id}
+
+
 def _send_reply(conn: psycopg.Connection, job_id: int, payload: dict, h: str, kv: int | None, *, created: bool,
                 hmac_key: bytes, graph_factory: Callable[..., GraphClient]) -> dict[str, Any]:
     """Kirim DM / balas komentar (§4.4). Tidak ada idempotency di API Meta → TIDAK PERNAH dikirim ulang otomatis:
@@ -179,6 +222,10 @@ def _send_reply(conn: psycopg.Connection, job_id: int, payload: dict, h: str, kv
             if not target.get("recipient_id"):
                 return _fail(conn, job_id, "NO_TARGET")
             msg_id = graph.send_dm(payload["ig_account_id"], str(target["recipient_id"]), text)
+        elif payload["action"] == "private_reply":
+            if not target.get("comment_id"):
+                return _fail(conn, job_id, "NO_TARGET")
+            msg_id = graph.private_reply(payload["ig_account_id"], str(target["comment_id"]), text)
         else:
             if not target.get("comment_id"):
                 return _fail(conn, job_id, "NO_TARGET")

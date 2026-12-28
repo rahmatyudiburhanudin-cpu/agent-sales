@@ -25,6 +25,7 @@ PRESETS = [100_000, 300_000, 500_000, 1_000_000, 2_000_000, 5_000_000]
 COMMANDS = [  # untuk tombol "Menu" bawaan Telegram (set_my_commands)
     ("menu", "Buka menu bertombol"),
     ("brief", "Minta AI membuat konten, mis. /brief promosi website UMKM"),
+    ("hapus", "Batalkan posting terjadwal / hapus postingan, mis. /hapus 12"),
     ("cost", "Pemakaian & sisa budget AI bulan ini"),
     ("setlimit", "Ubah limit budget (admin), mis. /setlimit total 500rb"),
     ("autopilot", "Balasan DM otomatis: status / on / off (darurat)"),
@@ -55,6 +56,9 @@ Melihat pemakaian AI bulan ini dibanding budget:
 • Claude / DeepSeek — batas per penyedia AI
 • Lead (P0) — jatah khusus balasan ke calon customer, supaya balasan lead tetap jalan walau budget konten habis
 Tanda ⚠️ = sudah 80%, ⛔ = habis (panggilan AI di scope itu ditolak otomatis, tidak ada biaya yang lolos).
+
+🗑 Batalkan / hapus postingan  (/hapus) — admin & approver
+/hapus <nomor konten> atau /hapus <media id>. Konten terjadwal → dibatalkan; konten yang sudah terbit → dihapus permanen dari Instagram (perlu tekan konfirmasi). Hanya postingan buatan sistem.
 
 ⚙️ Ubah limit  (/setlimit) — khusus admin
 Mengatur batas budget per bulan. Lewat tombol: pilih scope → pilih nominal → konfirmasi. Atau ketik langsung, mis. /setlimit total 500rb (format: 500000, 500rb, 1jt, 1,5jt). Setiap perubahan tercatat di audit log.

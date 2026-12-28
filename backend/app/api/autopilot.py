@@ -33,12 +33,12 @@ def knowledge() -> str:
 
 
 def state(conn) -> dict[str, Any]:
-    row = conn.execute("SELECT enabled, delay_s, daily_cap_per_lead, updated_at FROM autopilot_settings WHERE id = 1"
-                       ).fetchone()
+    row = conn.execute("SELECT enabled, delay_s, daily_cap_per_lead, updated_at, comments_auto FROM autopilot_settings "
+                       "WHERE id = 1").fetchone()
     if row is None:
-        return {"enabled": False, "delay_s": 90, "daily_cap_per_lead": 3, "updated_at": None}
+        return {"enabled": False, "delay_s": 90, "daily_cap_per_lead": 3, "updated_at": None, "comments_auto": False}
     return {"enabled": row[0], "delay_s": row[1], "daily_cap_per_lead": row[2],
-            "updated_at": row[3].isoformat() if row[3] else None}
+            "updated_at": row[3].isoformat() if row[3] else None, "comments_auto": row[4]}
 
 
 def attach(conn, view: dict[str, Any]) -> None:
@@ -69,7 +69,7 @@ def autopilot_approve(body: ApproveBody) -> dict[str, Any]:
     key = get_secret("payload_hmac_key").encode()
     with pooled(dsn()) as conn:
         st = state(conn)
-        if not st["enabled"]:
+        if not st["enabled"] and not st["comments_auto"]:
             raise HTTPException(status_code=409, detail={"error": "AUTOPILOT_OFF"})
         row = conn.execute(
             "SELECT a.subject_type, a.payload_json, a.payload_hash, a.status, a.risk_flags, a.anonymized_at, "
@@ -81,7 +81,10 @@ def autopilot_approve(body: ApproveBody) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
         stype, payload, h, status, flags, anonymized, delay_over, expired, lead_id, held = row
         reject = None
-        if stype != "reply" or lead_id is None:
+        is_comment = payload.get("action") == "private_reply"
+        if not (st["comments_auto"] if is_comment else st["enabled"]):
+            reject = "AUTOPILOT_OFF"
+        elif stype != "reply" or lead_id is None:
             reject = "NOT_REPLY"
         elif status != "PENDING":
             reject = "ALREADY_DECIDED"
@@ -93,6 +96,9 @@ def autopilot_approve(body: ApproveBody) -> dict[str, Any]:
             reject = "TOO_EARLY"
         elif not reply_policy.eligible(flags or []):
             reject = "NOT_ELIGIBLE"
+        elif reply_policy.HANDOFF_FLAG in (flags or []) and not (
+                is_comment and reply_policy.handoff_ok(flags, payload.get("text") or "")):
+            reject = "HANDOFF_TEXT_MISMATCH"   # serah-terima hanya teks tetap, hanya untuk komentar
         elif not verify_payload_hash(payload, h, key):
             reject = "PAYLOAD_TAMPERED"
         else:
@@ -149,6 +155,7 @@ class SetBody(BaseModel):
     telegram_user_id: int
     enabled: bool | None = None
     delay_s: int | None = Field(default=None, ge=30, le=900)
+    comments_auto: bool | None = None
 
 
 @router.get("/internal/telegram/autopilot", dependencies=[Depends(require_service_token)])
@@ -173,9 +180,12 @@ def telegram_autopilot_set(body: SetBody) -> dict[str, Any]:
             raise HTTPException(status_code=403, detail={"error": "FORBIDDEN_ROLE"})
         old = state(conn)
         conn.execute("UPDATE autopilot_settings SET enabled = coalesce(%s, enabled), delay_s = coalesce(%s, delay_s), "
-                     "updated_by = %s, updated_at = now() WHERE id = 1", (body.enabled, body.delay_s, user["id"]))
+                     "comments_auto = coalesce(%s, comments_auto), updated_by = %s, updated_at = now() WHERE id = 1",
+                     (body.enabled, body.delay_s, body.comments_auto, user["id"]))
         conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) "
                      "VALUES (%s, 'autopilot_set', 'autopilot', 1, %s)",
                      (f"user:{user['id']}", json.dumps({"old": old["enabled"], "new": body.enabled,
-                                                         "delay_s": body.delay_s})))
+                                                         "delay_s": body.delay_s,
+                                                         "comments_old": old["comments_auto"],
+                                                         "comments_new": body.comments_auto})))
         return state(conn)

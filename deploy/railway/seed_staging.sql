@@ -48,7 +48,10 @@ ON CONFLICT (role) DO NOTHING;
 --    effective_from tetap supaya aman dijalankan ulang.
 INSERT INTO price_rates (service, model, unit, unit_basis, price_usd, effective_from) VALUES
   ('deepseek', 'deepseek/deepseek-v4.1-flash', 'input_token',  'per_1m', 0.05, '2026-12-15T00:00:00+07'),
-  ('deepseek', 'deepseek/deepseek-v4.1-flash', 'output_token', 'per_1m', 0.48, '2026-12-15T00:00:00+07')
+  ('deepseek', 'deepseek/deepseek-v4.1-flash', 'output_token', 'per_1m', 0.48, '2026-12-15T00:00:00+07'),
+  -- Pembaca Foto (/briefbaca). SEMENTARA, konservatif: tarif asli koma belum diketahui → ganti via admin_cli price.
+  ('deepseek', 'qwen/qwen3-vl-8b-instruct',    'input_token',  'per_1m', 0.20, '2026-12-15T00:00:00+07'),
+  ('deepseek', 'qwen/qwen3-vl-8b-instruct',    'output_token', 'per_1m', 1.00, '2026-12-15T00:00:00+07')
 ON CONFLICT (service, model, unit, variant, effective_from) DO NOTHING;
 UPDATE agents SET model = 'deepseek/deepseek-v4.1-flash' WHERE provider = 'deepseek' AND model = 'deepseek-v4-1-flash';
 

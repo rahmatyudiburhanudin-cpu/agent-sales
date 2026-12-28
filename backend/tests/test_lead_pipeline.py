@@ -180,12 +180,14 @@ def test_new_message_while_awaiting_approval_replaces_draft(env):
     assert st == ["SUPERSEDED", "PENDING"]
 
 
-def test_comment_reply_targets_comment(env):
+def test_comment_reply_goes_to_dm_of_commenter(env):
+    """Komentar dibalas lewat DM (Private Reply) ke pemberi komentar, bukan balasan publik (keputusan 2026-12-28)."""
     ingest(env, comment_body())
-    llm = FakeLLM(lead_classifier=[CLS_PRICE], lead_responder=[dict(REPLY, balasan="Halo Kak, info lengkap via DM ya!")])
+    llm = FakeLLM(lead_classifier=[CLS_PRICE], lead_responder=[dict(REPLY, balasan="Halo Kak, info lengkap via DM ya!")],
+                  lead_verifier=[{"lolos": True, "klaim_tidak_didukung": []}])
     assert run_lead(ctx_for(env, llm), _lead_id(env, "7001")) == "AWAITING_APPROVAL"
     p, days = env["db"].execute("SELECT payload_json, extract(day from expires_at - now()) FROM approvals").fetchone()
-    assert p["action"] == "reply_comment" and p["target"] == {"comment_id": "c1"} and days >= 6
+    assert p["action"] == "private_reply" and p["target"] == {"comment_id": "c1"} and days >= 6
 
 
 def test_budget_exhausted_hands_over_to_human(env):

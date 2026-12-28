@@ -125,6 +125,26 @@ class ApiClient:
             "telegram_user_id": telegram_user_id, "approval_id": approval_id, "decision": decision,
             "hash_prefix": hash_prefix, "note": note})
 
+    async def content(self, telegram_user_id: int, ref: str) -> dict:
+        r = await self._client.get("/internal/telegram/content",
+                                   params={"telegram_user_id": telegram_user_id, "ref": ref})
+        if r.status_code != 200:
+            try:
+                detail = r.json().get("detail")
+                err = detail.get("error") if isinstance(detail, dict) else str(detail)
+            except ValueError:
+                err = None
+            raise ApiError(r.status_code, err)
+        return r.json()
+
+    async def content_cancel(self, telegram_user_id: int, content_id: int) -> dict:
+        return await self._post(f"/internal/telegram/content/{content_id}/cancel",
+                                {"telegram_user_id": telegram_user_id})
+
+    async def content_delete(self, telegram_user_id: int, content_id: int) -> dict:
+        return await self._post(f"/internal/telegram/content/{content_id}/delete",
+                                {"telegram_user_id": telegram_user_id})
+
     async def aclose(self) -> None:
         await self._client.aclose()
 
@@ -358,6 +378,26 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
             "pesan permintaan dari bot.", None)
         await update.effective_message.reply_text(text, reply_markup=_markup(rows))
 
+    async def hapus(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        from .takedown import handle_command
+        if update.effective_user is None or update.effective_message is None:
+            return
+        text, rows = await handle_command(api, update.effective_user.id, list(context.args or []))
+        await update.effective_message.reply_text(text, reply_markup=_markup(rows))
+
+    async def content_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        from .takedown import handle_callback
+        q = update.callback_query
+        if q is None or q.data is None:
+            return
+        await q.answer()
+        text, rows = await handle_callback(api, q.from_user.id, q.data)
+        try:
+            await q.edit_message_text(text, reply_markup=_markup(rows))
+        except BadRequest as e:  # tombol ditekan dua kali → isi sama
+            if "not modified" not in str(e).lower():
+                raise
+
     async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         for k in ("revise", "edit", "edit_text"):
             context.user_data.pop(k, None)
@@ -412,6 +452,8 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
     application.add_handler(CommandHandler("topup", admin_cmd(topup_cmd), filters=private))
     application.add_handler(CommandHandler("brief", brief, filters=private))
     application.add_handler(CommandHandler("batal", cancel, filters=private))
+    application.add_handler(CommandHandler("hapus", hapus, filters=private))
+    application.add_handler(CallbackQueryHandler(content_button, pattern=r"^cnt\|"))
     application.add_handler(CallbackQueryHandler(approval_button, pattern=r"^(apv|apd)\|"))
     application.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, plain_text))
     application.add_handler(CommandHandler("start", start, filters=private))

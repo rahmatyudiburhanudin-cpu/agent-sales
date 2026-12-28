@@ -32,8 +32,8 @@ ACTIVE = ("CLASSIFYING", "DRAFTING", "AWAITING_APPROVAL", "SENDING", "BLOCKED_BU
 DRAFTS_PER_HOUR = 5
 HISTORY = 12
 DM_WINDOW = timedelta(hours=24)            # jendela balasan DM Instagram sejak pesan terakhir customer
-COMMENT_TTL = timedelta(days=7)            # balasan komentar publik: tanpa batas Meta; draf dianggap basi setelah 7 hari
-MAX_LEN = {"dm": 1000, "comment": 300}     # batas aman (DM Instagram maks 1000 karakter)
+COMMENT_TTL = timedelta(days=7)            # Private Reply (DM ke pemberi komentar): Meta hanya ≤ 7 hari sejak komentar
+MAX_LEN = {"dm": 1000, "comment": 1000}    # komentar kini dibalas lewat DM (Private Reply) → batas DM 1000 karakter
 QUALIFIED_SCORE = 70
 TEST_MAX_DAYS = 31
 
@@ -196,7 +196,8 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
         _notify(ctx, {"kind": "lead_needs_human", "audience": "approver", "lead_id": lead_id,
                       "reason": "AI tidak menghasilkan balasan"})
         return "FAILED"
-    action = "send_dm" if thread == "dm" else "reply_comment"
+    # komentar dibalas lewat DM ke pemberi komentar (Private Reply), bukan balasan publik (keputusan user 2026-12-28)
+    action = "send_dm" if thread == "dm" else "private_reply"
     flags = reply_policy.code_flags(text, ctx.knowledge, banned, action=action)
     if len(text) > MAX_LEN[thread]:
         text = text[:MAX_LEN[thread]]
@@ -210,7 +211,18 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
         flags.append("risiko_tinggi")
     if test_mode_until():
         flags.append("mode_tes")
-    if note is None and _autopilot_candidate(conn, lead_id, cls, flags):
+    comment_auto = thread == "comment" and note is None and comments_auto(conn)
+    handoff_reasons: list[str] = []
+    if comment_auto:
+        # komentar → DM otomatis tanpa approval Telegram: pertanyaan umum dijawab AI (lolos cek kode + verifier,
+        # dicek ulang api); selain itu teks serah-terima TETAP + notifikasi ke sales. Batas harian tetap berlaku.
+        if _auto_eligible(conn, lead_id, cls, flags):
+            flags += _verify(ctx, rid, lead_id, brand, history, text)
+        if not reply_policy.eligible(flags) and "batas_autopilot" not in flags:
+            handoff_reasons = [f for f in flags if f in reply_policy.BLOCKING] or ["bukan_pertanyaan_umum"]
+            text = reply_policy.HANDOFF_TEXT
+            flags = ["autopilot", reply_policy.HANDOFF_FLAG] + (["mode_tes"] if test_mode_until() else [])
+    elif note is None and _autopilot_candidate(conn, lead_id, cls, flags):
         flags += _verify(ctx, rid, lead_id, brand, history, text)
 
     if thread == "dm":
@@ -220,9 +232,9 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
                    "text": text, "asset_keys": []}
         expires_sql, expires_arg = "%s::timestamptz + %s", (last_at, DM_WINDOW)
     else:
-        payload = {"action": "reply_comment", "ig_account_id": ig_user_id, "target": {"comment_id": last_ig_id},
+        payload = {"action": "private_reply", "ig_account_id": ig_user_id, "target": {"comment_id": last_ig_id},
                    "text": text, "asset_keys": []}
-        expires_sql, expires_arg = "now() + %s", (COMMENT_TTL,)
+        expires_sql, expires_arg = "%s::timestamptz + %s", (last_at, COMMENT_TTL)
     with conn.transaction():
         expired = conn.execute(f"SELECT {expires_sql} <= now()", expires_arg).fetchone()[0]
         if expired:
@@ -238,11 +250,18 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
             if escalate and stage in ("NEW", "ENGAGED", "NURTURING"):
                 conn.execute("UPDATE leads SET stage = 'QUALIFIED' WHERE id = %s", (lead_id,))
     if expired:
+        window = "24 jam DM" if thread == "dm" else "7 hari balasan komentar"
         _notify(ctx, {"kind": "lead_needs_human", "audience": "approver", "lead_id": lead_id,
-                      "reason": "jendela balasan 24 jam DM sudah lewat; balas manual lewat aplikasi Instagram"})
+                      "reason": f"jendela {window} sudah lewat; balas manual lewat aplikasi Instagram"})
         return "EXPIRED"
-    _notify(ctx, {"kind": "approval_request", "audience": "approver", "approval_id": aid, "lead_id": lead_id})
-    if escalate and stage in ("NEW", "ENGAGED", "NURTURING"):
+    if handoff_reasons:
+        _notify(ctx, {"kind": "comment_handoff", "audience": "approver", "lead_id": lead_id,
+                      "intent": cls.get("intent"), "reasons": handoff_reasons,
+                      "info": str(out.get("info_untuk_sales") or "")[:300]})
+    elif not (comment_auto and "autopilot" in flags):
+        # komentar otomatis tidak perlu tombol approval di Telegram (notifikasi reply_sent menyusul)
+        _notify(ctx, {"kind": "approval_request", "audience": "approver", "approval_id": aid, "lead_id": lead_id})
+    if escalate and stage in ("NEW", "ENGAGED", "NURTURING") and not handoff_reasons:
         _notify(ctx, {"kind": "lead_qualified", "audience": "approver", "lead_id": lead_id,
                       "intent": cls.get("intent"), "score": cls.get("score"),
                       "info": str(out.get("info_untuk_sales") or "")[:300]})
@@ -265,9 +284,23 @@ def _auto_sent_today(conn: psycopg.Connection, lead_id: int) -> int:
         (lead_id,)).fetchone()[0]
 
 
+def comments_auto(conn: psycopg.Connection) -> bool:
+    """Sakelar darurat komentar → DM otomatis (default menyala). Kolom belum ada → mati (aman)."""
+    try:
+        row = conn.execute("SELECT comments_auto FROM autopilot_settings WHERE id = 1").fetchone()
+    except psycopg.Error:
+        return False
+    return bool(row and row[0])
+
+
 def _autopilot_candidate(conn: psycopg.Connection, lead_id: int, cls: dict, flags: list[str]) -> bool:
-    enabled, _delay, cap = autopilot_settings(conn)
-    if not enabled or str(cls.get("intent")) not in reply_policy.AUTO_INTENTS:
+    enabled, _delay, _cap = autopilot_settings(conn)
+    return enabled and _auto_eligible(conn, lead_id, cls, flags)
+
+
+def _auto_eligible(conn: psycopg.Connection, lead_id: int, cls: dict, flags: list[str]) -> bool:
+    _enabled, _delay, cap = autopilot_settings(conn)
+    if str(cls.get("intent")) not in reply_policy.AUTO_INTENTS:
         return False
     if set(flags) & reply_policy.BLOCKING:
         return False
@@ -338,7 +371,7 @@ def _send(ctx: Ctx, rid: int, lead_id: int, aid: int, call_iggw: Callable[[int],
     state, obj_id, err = job
     if state == "SENT":
         payload, via = conn.execute("SELECT payload_json, decided_via FROM approvals WHERE id = %s", (aid,)).fetchone()
-        thread = "dm" if payload["action"] == "send_dm" else "comment"
+        thread = "comment" if payload["action"] == "reply_comment" else "dm"   # private_reply = DM
         with conn.transaction():
             conn.execute("INSERT INTO messages (lead_id, thread, direction, text, ig_message_id) "
                          "VALUES (%s, %s, 'out', %s, %s) ON CONFLICT (ig_message_id) DO NOTHING",

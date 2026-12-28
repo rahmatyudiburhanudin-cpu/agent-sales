@@ -1,10 +1,12 @@
 import { Empty, PAGE_SIZE, PageHeader, Pager, pageOf, Tabs } from "@/components/ui";
-import { apiGet } from "@/lib/api";
+import { apiGet, getMe } from "@/lib/api";
 import { badge, CONTENT_LABEL, dateTime, label } from "@/lib/format";
 import type { ContentItem, Page } from "@/lib/types";
 
+import ContentActions from "./content-actions";
+
 // Urutan tab mengikuti alur konten; status lain yang muncul di data tetap ditampilkan di belakang.
-const ORDER = ["AWAITING_APPROVAL", "SCHEDULED", "PUBLISHING", "PUBLISHED", "PUBLISH_FAILED", "STALE", "REJECTED"];
+const ORDER = ["AWAITING_APPROVAL", "SCHEDULED", "PUBLISHING", "PUBLISHED", "DELETING", "DELETED", "CANCELLED", "PUBLISH_FAILED", "STALE", "REJECTED"];
 const SAFE = /^[A-Z_]{2,32}$/;
 
 export default async function ContentPage({
@@ -17,7 +19,8 @@ export default async function ContentPage({
   const page = pageOf(sp.page);
   const q = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE) });
   if (status) q.set("status", status);
-  const data = await apiGet<Page<ContentItem>>(`/v1/content?${q}`);
+  const [data, me] = await Promise.all([apiGet<Page<ContentItem>>(`/v1/content?${q}`), getMe()]);
+  const canAct = me.role !== "viewer";
   const counts = data.counts as Record<string, number>;
   const statuses = [...ORDER, ...Object.keys(counts).filter((k) => !ORDER.includes(k)).sort()];
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
@@ -75,6 +78,7 @@ export default async function ContentPage({
                   </p>
                   {c.hashtags.length > 0 && <p className="mt-2 break-words text-sm text-sky-700">{c.hashtags.join(" ")}</p>}
                   <p className="mt-2 text-xs text-slate-400">{c.caption.length} karakter</p>
+                  {canAct && <ContentActions id={c.id} status={c.status} />}
                 </div>
               </details>
             </li>
