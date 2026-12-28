@@ -17,6 +17,14 @@ export function apiUrl(path: string): string {
   return base.replace(/\/$/, "") + path;
 }
 
+/** Header untuk setiap panggilan ke api. BFF_TOKEN hanya diperlukan bila web di-host di luar jaringan privat
+ *  (mis. Vercel); api lalu menerima /v1/* dari internet hanya dengan token ini. Hanya dibaca di server. */
+export function apiHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const h: Record<string, string> = { ...extra };
+  if (process.env.BFF_TOKEN) h["x-bff-token"] = process.env.BFF_TOKEN;
+  return h;
+}
+
 export type User = { id: number; name: string; email: string; role: "admin" | "approver" | "viewer" };
 
 export type TokenPair = {
@@ -47,7 +55,7 @@ export async function refreshTokens(refreshToken: string): Promise<TokenPair | n
   try {
     const r = await fetch(apiUrl("/v1/auth/refresh"), {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: apiHeaders({ "content-type": "application/json" }),
       body: JSON.stringify({ refresh_token: refreshToken }),
       cache: "no-store",
     });

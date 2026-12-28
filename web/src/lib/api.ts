@@ -3,7 +3,7 @@ import "server-only";
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 
-import { ACCESS_COOKIE, apiUrl, type User } from "./session";
+import { ACCESS_COOKIE, apiHeaders, apiUrl, type User } from "./session";
 
 async function accessToken(): Promise<string | undefined> {
   return (await cookies()).get(ACCESS_COOKIE)?.value;
@@ -14,7 +14,7 @@ export async function apiGet<T>(path: string): Promise<T> {
   const token = await accessToken();
   if (!token) redirect("/login");
   const r = await fetch(apiUrl(path), {
-    headers: { authorization: `Bearer ${token}` },
+    headers: apiHeaders({ authorization: `Bearer ${token}` }),
     cache: "no-store",
   });
   if (r.status === 401) redirect("/api/auth/expired");
@@ -33,7 +33,7 @@ export async function apiMutate<T>(method: "POST" | "PATCH", path: string, body:
   try {
     r = await fetch(apiUrl(path), {
       method,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      headers: apiHeaders({ authorization: `Bearer ${token}`, "content-type": "application/json" }),
       body: JSON.stringify(body),
       cache: "no-store",
     });

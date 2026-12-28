@@ -4,8 +4,10 @@
     python -m app.api.users list
     python -m app.api.users set-telegram --email matt@contoh.id --telegram-id 6119971404
     python -m app.api.users deactivate --email matt@contoh.id
+    python -m app.api.users reset-password --email matt@contoh.id
 
-`add` membuat password acak untuk login dashboard nanti (ditampilkan SEKALI, disimpan sebagai hash scrypt).
+`add` / `reset-password` membuat password acak untuk login dashboard (ditampilkan SEKALI, disimpan sebagai hash
+scrypt). `reset-password` juga mencabut semua sesi dashboard user itu.
 DSN: env API_DATABASE_URL (user app_api).
 """
 from __future__ import annotations
@@ -57,6 +59,20 @@ def add_user(conn: psycopg.Connection, *, name: str, email: str, role: str,
     return uid, password
 
 
+def reset_password(conn: psycopg.Connection, email: str) -> str | None:
+    """Password baru acak + cabut semua sesi dashboard. None bila email tidak ada / user sistem."""
+    password = secrets.token_urlsafe(12)
+    with conn.transaction():
+        row = conn.execute("UPDATE users SET password_hash = %s WHERE email = %s AND password_hash LIKE 'scrypt$%%' "
+                           "RETURNING id", (hash_password(password), email.strip().lower())).fetchone()
+        if row is None:
+            return None
+        conn.execute("UPDATE auth_sessions SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL", (row[0],))
+        conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id) "
+                     "VALUES ('cli', 'user_reset_password', 'user', %s)", (row[0],))
+    return password
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m app.api.users")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -71,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--telegram-id", type=int, required=True)
     d = sub.add_parser("deactivate")
     d.add_argument("--email", required=True)
+    rp = sub.add_parser("reset-password")
+    rp.add_argument("--email", required=True)
     args = ap.parse_args(argv)
 
     with psycopg.connect(os.environ["API_DATABASE_URL"], autocommit=True) as conn:
@@ -86,6 +104,12 @@ def main(argv: list[str] | None = None) -> int:
                              (args.telegram_id, args.telegram_id, args.email.strip().lower())).rowcount
             print("diperbarui" if n else "email tidak ditemukan")
             return 0 if n else 1
+        elif args.cmd == "reset-password":
+            pw = reset_password(conn, args.email)
+            if pw is None:
+                print("email tidak ditemukan")
+                return 1
+            print(f"password baru (simpan, tidak ditampilkan lagi): {pw}")
         elif args.cmd == "deactivate":
             n = conn.execute("UPDATE users SET active = false WHERE email = %s",
                              (args.email.strip().lower(),)).rowcount

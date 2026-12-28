@@ -145,3 +145,43 @@ def test_v1_routes_not_public(api, user):
     r = api.post("/v1/auth/login", json={"email": user["email"], "password": user["password"]},
                  headers={"X-Forwarded-For": "1.2.3.4"})
     assert r.status_code == 404
+
+
+BFF = "b" * 40
+NET = {"X-Forwarded-For": "1.2.3.4"}  # request dari internet (mis. Vercel)
+
+
+def test_bff_token_opens_only_v1(api, user, monkeypatch):
+    monkeypatch.setenv("BFF_TOKEN", BFF)
+    login = lambda h: api.post("/v1/auth/login", json={"email": user["email"], "password": user["password"]},  # noqa: E731
+                               headers=h)
+    assert login({**NET, "X-BFF-Token": BFF}).status_code == 200
+    assert login({**NET, "X-BFF-Token": "b" * 39 + "c"}).status_code == 404
+    assert login(NET).status_code == 404
+    # endpoint internal bot TIDAK ikut terbuka walau token BFF benar
+    r = api.get("/internal/telegram/me", params={"telegram_user_id": 1}, headers={**NET, "X-BFF-Token": BFF})
+    assert r.status_code == 404
+    # token benar tidak menggantikan login
+    assert api.get("/v1/me", headers={**NET, "X-BFF-Token": BFF}).status_code == 401
+
+
+def test_bff_token_unset_or_short_keeps_v1_closed(api, user, monkeypatch):
+    body = {"email": user["email"], "password": user["password"]}
+    monkeypatch.delenv("BFF_TOKEN", raising=False)
+    assert api.post("/v1/auth/login", json=body, headers={**NET, "X-BFF-Token": ""}).status_code == 404
+    monkeypatch.setenv("BFF_TOKEN", "pendek")
+    assert api.post("/v1/auth/login", json=body, headers={**NET, "X-BFF-Token": "pendek"}).status_code == 404
+
+
+def test_cli_reset_password_revokes_sessions(api, db, as_role, user):
+    from app.api.users import reset_password
+    tok = _login(api, user["email"], user["password"]).json()
+    new_pw = reset_password(as_role("app_api"), "  MATT@contoh.id ")
+    assert new_pw and new_pw != user["password"]
+    assert api.get("/v1/me", headers=_bearer(tok["access_token"])).status_code == 401  # sesi lama dicabut
+    assert _login(api, user["email"], user["password"]).status_code == 401
+    assert _login(api, user["email"], new_pw).status_code == 200
+    assert reset_password(as_role("app_api"), "tidakada@contoh.id") is None
+    # user sistem (hash bukan scrypt) tidak bisa diberi password lewat CLI
+    db.execute("INSERT INTO users (name, email, password_hash, role) VALUES ('Sys','sys@x.id','!','approver')")
+    assert reset_password(as_role("app_api"), "sys@x.id") is None

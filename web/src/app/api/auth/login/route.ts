@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { apiUrl, sameOrigin, setSessionCookies, type TokenPair } from "@/lib/session";
+import { apiHeaders, apiUrl, sameOrigin, setSessionCookies, type TokenPair } from "@/lib/session";
 
 export async function POST(req: Request) {
   if (!sameOrigin(req)) {
@@ -20,7 +20,7 @@ export async function POST(req: Request) {
   try {
     r = await fetch(apiUrl("/v1/auth/login"), {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: apiHeaders({ "content-type": "application/json" }),
       body: JSON.stringify({ email: body.email, password: body.password }),
       cache: "no-store",
     });

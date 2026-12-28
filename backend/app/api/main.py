@@ -51,9 +51,20 @@ def is_internal(request: Request) -> bool:
     return host in INTERNAL_HOSTS | extra or host.endswith(".railway.internal")
 
 
+def is_trusted_bff(request: Request) -> bool:
+    """Dashboard yang di-host DI LUAR jaringan privat (mis. Vercel, untuk staging): hanya path /v1/* dan hanya
+    dengan header X-BFF-Token = secret `bff_token`. Secret tidak diset → selalu False (perilaku default:
+    /v1/* internal saja). Endpoint /internal/* tidak pernah terbuka lewat jalur ini. Login JWT tetap wajib."""
+    if not request.url.path.startswith("/v1/"):
+        return False
+    expected = get_secret("bff_token", required=False)
+    given = request.headers.get("x-bff-token", "")
+    return bool(expected) and len(expected) >= 32 and hmac.compare_digest(given.encode(), expected.encode())
+
+
 @app.middleware("http")
 async def public_path_guard(request: Request, call_next):
-    if request.url.path not in PUBLIC_PATHS and not is_internal(request):
+    if request.url.path not in PUBLIC_PATHS and not is_internal(request) and not is_trusted_bff(request):
         return JSONResponse({"detail": "Not Found"}, status_code=404)
     return await call_next(request)
 
