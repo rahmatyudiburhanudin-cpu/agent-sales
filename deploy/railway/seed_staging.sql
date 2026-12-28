@@ -43,6 +43,23 @@ INSERT INTO agents (role, provider, model, prompt_version, effort, max_tokens, t
   ('lead_verifier',   'claude',   'claude-haiku-5-5',    'lead-v2', 'low', 2048, 60,  'P0')
 ON CONFLICT (role) DO NOTHING;
 
+-- 5) Provider konten staging = koma.run (sejak 2026-12-15, DEEPSEEK_BASE_URL di cost-gateway).
+--    Nama model di koma: 'deepseek/deepseek-v4.1-flash' ('deepseek-v4-1-flash' = nama kenari → 404 di koma).
+--    effective_from tetap supaya aman dijalankan ulang.
+INSERT INTO price_rates (service, model, unit, unit_basis, price_usd, effective_from) VALUES
+  ('deepseek', 'deepseek/deepseek-v4.1-flash', 'input_token',  'per_1m', 0.05, '2026-12-15T00:00:00+07'),
+  ('deepseek', 'deepseek/deepseek-v4.1-flash', 'output_token', 'per_1m', 0.48, '2026-12-15T00:00:00+07')
+ON CONFLICT (service, model, unit, variant, effective_from) DO NOTHING;
+UPDATE agents SET model = 'deepseek/deepseek-v4.1-flash' WHERE provider = 'deepseek' AND model = 'deepseek-v4-1-flash';
+
+-- 6) Mode TES balasan lead (env LEAD_TEST_AGENTS_UNTIL di service api, RUNBOOK §6): agent *_test, P1, lewat koma.
+--    Hanya untuk app Meta mode Development (pesan dari akun tim). Tanpa baris ini worker gagal mencari agent.
+INSERT INTO agents (role, provider, model, prompt_version, effort, max_tokens, timeout_s, priority) VALUES
+  ('lead_classifier_test', 'deepseek', 'deepseek/deepseek-v4.1-flash', 'lead-v2', NULL, 2048, 60, 'P1'),
+  ('lead_responder_test',  'deepseek', 'deepseek/deepseek-v4.1-flash', 'lead-v2', NULL, 4000, 90, 'P1'),
+  ('lead_verifier_test',   'deepseek', 'deepseek/deepseek-v4.1-flash', 'lead-v2', NULL, 2048, 60, 'P1')
+ON CONFLICT (role) DO NOTHING;
+
 -- Cek hasil
 SELECT scope, period, limit_idr, spent_idr, reserved_idr FROM budgets ORDER BY lock_rank, scope;
 SELECT role, provider, model, priority FROM agents;
