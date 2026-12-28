@@ -184,8 +184,8 @@ def autopilot_due(ctx: Ctx, call_api=None) -> list[tuple[int, int]]:
         "SELECT a.id FROM approvals a JOIN pipeline_runs p ON p.id = a.subject_id AND p.status = 'AWAITING_APPROVAL' "
         "WHERE a.subject_type = 'reply' AND a.status = 'PENDING' AND 'autopilot' = ANY(a.risk_flags) "
         "AND a.created_at <= now() - make_interval(secs => %s) AND a.expires_at > now() "
-        "AND ((a.payload_json->>'action' = 'private_reply' AND %s) OR "
-        "     (coalesce(a.payload_json->>'action', '') <> 'private_reply' AND %s)) "
+        "AND ((a.payload_json->>'action' = 'reply_comment' AND %s) OR "
+        "     (coalesce(a.payload_json->>'action', '') <> 'reply_comment' AND %s)) "
         "AND NOT EXISTS (SELECT 1 FROM autopilot_holds h WHERE h.approval_id = a.id) ORDER BY a.id LIMIT 10",
         (delay_s, comments, enabled)).fetchall()
     out = []

@@ -81,7 +81,7 @@ def autopilot_approve(body: ApproveBody) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
         stype, payload, h, status, flags, anonymized, delay_over, expired, lead_id, held = row
         reject = None
-        is_comment = payload.get("action") == "private_reply"
+        is_comment = payload.get("action") == "reply_comment"
         if not (st["comments_auto"] if is_comment else st["enabled"]):
             reject = "AUTOPILOT_OFF"
         elif stype != "reply" or lead_id is None:
@@ -96,9 +96,10 @@ def autopilot_approve(body: ApproveBody) -> dict[str, Any]:
             reject = "TOO_EARLY"
         elif not reply_policy.eligible(flags or []):
             reject = "NOT_ELIGIBLE"
-        elif reply_policy.HANDOFF_FLAG in (flags or []) and not (
-                is_comment and reply_policy.handoff_ok(flags, payload.get("text") or "")):
-            reject = "HANDOFF_TEXT_MISMATCH"   # serah-terima hanya teks tetap, hanya untuk komentar
+        elif is_comment and not reply_policy.comment_template_ok(flags or [], payload.get("text") or ""):
+            reject = "COMMENT_NOT_TEMPLATE"    # komentar otomatis hanya template tetap (bukan teks AI)
+        elif not is_comment and set(flags or []) & set(reply_policy.COMMENT_TEXTS):
+            reject = "COMMENT_NOT_TEMPLATE"    # flag template hanya untuk komentar
         elif not verify_payload_hash(payload, h, key):
             reject = "PAYLOAD_TAMPERED"
         else:

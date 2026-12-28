@@ -86,8 +86,9 @@ Meta App baru tidak lagi punya "Instagram login"; dipakai Unified login (Configu
 - **Hanya postingan buatan sistem** (ada di `content_items`). Postingan manual → `NOT_SYSTEM_CONTENT`, hapus lewat aplikasi Instagram.
 - **Prasyarat Meta (sekali):** Use cases → Instagram API → Permissions → tambah `instagram_manage_contents`; masukkan juga ke konfigurasi Facebook Login for Business (config `META_LOGIN_CONFIG_ID`); lalu login ulang `oauth_cli start/finish` agar token membawa izin baru. Tanpa ini hapus gagal dengan `NOT_DELETED` (Meta menjawab error 100, sama dengan "media tidak ada" — sengaja tidak dianggap sukses). Untuk akun Live, izin ini ikut App Review.
 
-## 8. Komentar → DM otomatis (sejak 2026-12-28)
-- Setiap komentar di postingan dibalas lewat **DM ke orang yang berkomentar** (Private Reply), tanpa approval Telegram. Pertanyaan umum dijawab AI; komentar penting/berisiko mendapat teks serah-terima tetap + notifikasi "📞 Komentar penting" ke sales (lanjutkan di DM Instagram). Spam diabaikan.
-- Tombol darurat: `/autopilot komentar off` (admin) → balasan komentar kembali menunggu approval manual. `/autopilot` menampilkan status keduanya.
-- Ubah teks serah-terima: edit `HANDOFF_TEXT` di `backend/app/core/reply_policy.py` (lewat commit/review), lalu deploy.
-- Meta: hanya dalam 7 hari sejak komentar dan satu kali per komentar. Mode Development: hanya akun ber-role di app yang memicu webhook.
+## 8. Alur balasan komentar & DM (sejak 2026-12-28)
+- **Komentar** dibalas otomatis **di kolom komentar** dengan template tetap (tanpa AI penulis → hemat token; AI hanya menilai spam/umum/penting). Umum → template terima kasih; penting (minta demo/penawaran, keluhan, skor tinggi) → template ajakan DM + notifikasi "📞 Komentar penting" ke sales. Spam diabaikan.
+- **DM**: lead potensial/penting → draf AI menunggu approval kamu di Telegram/dashboard; pertanyaan umum → terkirim otomatis setelah jeda (bisa diambil alih).
+- Tombol darurat: `/autopilot komentar off` (komentar kembali draf AI + approval manual), `/autopilot off` (semua DM manual). `/autopilot` menampilkan status keduanya.
+- Ubah teks template: `COMMENT_TEMPLATE_TEXT` / `HANDOFF_TEXT` di `backend/app/core/reply_policy.py` (lewat commit/review; maks 300 karakter, tanpa angka/tautan), lalu deploy.
+- Meta mode Development: hanya akun ber-role di app yang memicu webhook.

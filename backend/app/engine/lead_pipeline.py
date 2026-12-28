@@ -32,8 +32,8 @@ ACTIVE = ("CLASSIFYING", "DRAFTING", "AWAITING_APPROVAL", "SENDING", "BLOCKED_BU
 DRAFTS_PER_HOUR = 5
 HISTORY = 12
 DM_WINDOW = timedelta(hours=24)            # jendela balasan DM Instagram sejak pesan terakhir customer
-COMMENT_TTL = timedelta(days=7)            # Private Reply (DM ke pemberi komentar): Meta hanya ≤ 7 hari sejak komentar
-MAX_LEN = {"dm": 1000, "comment": 1000}    # komentar kini dibalas lewat DM (Private Reply) → batas DM 1000 karakter
+COMMENT_TTL = timedelta(days=7)            # balasan komentar publik: tanpa batas Meta; draf dianggap basi setelah 7 hari
+MAX_LEN = {"dm": 1000, "comment": 300}     # batas aman (DM Instagram maks 1000; balasan komentar publik singkat)
 QUALIFIED_SCORE = 70
 TEST_MAX_DAYS = 31
 
@@ -153,6 +153,8 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
     thread, last_ig_id, last_at = conn.execute(
         "SELECT thread, ig_message_id, created_at FROM messages WHERE id = %s", (snap_id,)).fetchone()
     history = _history(conn, lead_id)
+    # komentar (otomatis): HANYA klasifikasi AI, balasan = template tetap → hemat token (keputusan user 2026-12-28)
+    comment_auto = thread == "comment" and note is None and comments_auto(conn)
     try:
         cls = None
         if note is None:
@@ -168,9 +170,12 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
             row = conn.execute("SELECT intent, score FROM leads WHERE id = %s", (lead_id,)).fetchone()
             cls = {"intent": row[0], "score": row[1]}
         _set(conn, rid, "DRAFTING")
-        out = _step(ctx, rid, lead_id, _role("lead_responder"),
-                    lp.system(lp.RESPONDER, brand=brand, voice=voice, banned=banned, knowledge=ctx.knowledge),
-                    lp.conversation(history, thread=thread, username=username, classification=cls, note=note))
+        if comment_auto:
+            out = {"info_untuk_sales": str(cls.get("alasan") or "")}
+        else:
+            out = _step(ctx, rid, lead_id, _role("lead_responder"),
+                        lp.system(lp.RESPONDER, brand=brand, voice=voice, banned=banned, knowledge=ctx.knowledge),
+                        lp.conversation(history, thread=thread, username=username, classification=cls, note=note))
     except BudgetBlocked as e:
         _set(conn, rid, "BLOCKED_BUDGET", blocked_at=_now(conn), blocked_step="lead")
         _notify(ctx, {"kind": "lead_needs_human", "audience": "approver", "lead_id": lead_id,
@@ -190,14 +195,16 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
             debounce.touch(r, lead_id, window_s=0)
         return "SUPERSEDED"
 
+    if comment_auto:
+        return _comment_template(ctx, rid, lead_id, stage, ig_user_id, last_ig_id, cls, out)
     text = str(out.get("balasan") or "").strip()
     if not text:
         _set(conn, rid, "FAILED", finished=True)
         _notify(ctx, {"kind": "lead_needs_human", "audience": "approver", "lead_id": lead_id,
                       "reason": "AI tidak menghasilkan balasan"})
         return "FAILED"
-    # komentar dibalas lewat DM ke pemberi komentar (Private Reply), bukan balasan publik (keputusan user 2026-12-28)
-    action = "send_dm" if thread == "dm" else "private_reply"
+    # komentar dibalas DI KOLOM KOMENTAR (balasan publik), DM dibalas di DM (keputusan user 2026-12-28)
+    action = "send_dm" if thread == "dm" else "reply_comment"
     flags = reply_policy.code_flags(text, ctx.knowledge, banned, action=action)
     if len(text) > MAX_LEN[thread]:
         text = text[:MAX_LEN[thread]]
@@ -211,18 +218,7 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
         flags.append("risiko_tinggi")
     if test_mode_until():
         flags.append("mode_tes")
-    comment_auto = thread == "comment" and note is None and comments_auto(conn)
-    handoff_reasons: list[str] = []
-    if comment_auto:
-        # komentar → DM otomatis tanpa approval Telegram: pertanyaan umum dijawab AI (lolos cek kode + verifier,
-        # dicek ulang api); selain itu teks serah-terima TETAP + notifikasi ke sales. Batas harian tetap berlaku.
-        if _auto_eligible(conn, lead_id, cls, flags):
-            flags += _verify(ctx, rid, lead_id, brand, history, text)
-        if not reply_policy.eligible(flags) and "batas_autopilot" not in flags:
-            handoff_reasons = [f for f in flags if f in reply_policy.BLOCKING] or ["bukan_pertanyaan_umum"]
-            text = reply_policy.HANDOFF_TEXT
-            flags = ["autopilot", reply_policy.HANDOFF_FLAG] + (["mode_tes"] if test_mode_until() else [])
-    elif note is None and _autopilot_candidate(conn, lead_id, cls, flags):
+    if note is None and _autopilot_candidate(conn, lead_id, cls, flags):
         flags += _verify(ctx, rid, lead_id, brand, history, text)
 
     if thread == "dm":
@@ -232,9 +228,9 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
                    "text": text, "asset_keys": []}
         expires_sql, expires_arg = "%s::timestamptz + %s", (last_at, DM_WINDOW)
     else:
-        payload = {"action": "private_reply", "ig_account_id": ig_user_id, "target": {"comment_id": last_ig_id},
+        payload = {"action": "reply_comment", "ig_account_id": ig_user_id, "target": {"comment_id": last_ig_id},
                    "text": text, "asset_keys": []}
-        expires_sql, expires_arg = "%s::timestamptz + %s", (last_at, COMMENT_TTL)
+        expires_sql, expires_arg = "now() + %s", (COMMENT_TTL,)
     with conn.transaction():
         expired = conn.execute(f"SELECT {expires_sql} <= now()", expires_arg).fetchone()[0]
         if expired:
@@ -254,17 +250,48 @@ def _draft(ctx: Ctx, rid: int, lead_id: int, *, note: str | None = None, r=None)
         _notify(ctx, {"kind": "lead_needs_human", "audience": "approver", "lead_id": lead_id,
                       "reason": f"jendela {window} sudah lewat; balas manual lewat aplikasi Instagram"})
         return "EXPIRED"
-    if handoff_reasons:
-        _notify(ctx, {"kind": "comment_handoff", "audience": "approver", "lead_id": lead_id,
-                      "intent": cls.get("intent"), "reasons": handoff_reasons,
-                      "info": str(out.get("info_untuk_sales") or "")[:300]})
-    elif not (comment_auto and "autopilot" in flags):
-        # komentar otomatis tidak perlu tombol approval di Telegram (notifikasi reply_sent menyusul)
-        _notify(ctx, {"kind": "approval_request", "audience": "approver", "approval_id": aid, "lead_id": lead_id})
-    if escalate and stage in ("NEW", "ENGAGED", "NURTURING") and not handoff_reasons:
+    _notify(ctx, {"kind": "approval_request", "audience": "approver", "approval_id": aid, "lead_id": lead_id})
+    if escalate and stage in ("NEW", "ENGAGED", "NURTURING"):
         _notify(ctx, {"kind": "lead_qualified", "audience": "approver", "lead_id": lead_id,
                       "intent": cls.get("intent"), "score": cls.get("score"),
                       "info": str(out.get("info_untuk_sales") or "")[:300]})
+    return "AWAITING_APPROVAL"
+
+
+def _comment_template(ctx: Ctx, rid: int, lead_id: int, stage: str, ig_user_id: str, comment_id: str,
+                      cls: dict, out: dict) -> str:
+    """Komentar otomatis: balasan publik = TEMPLATE TETAP (tanpa AI penulis/verifier → hemat token).
+    Penting (minta demo/penawaran, keluhan, skor tinggi, berisiko) → template ajakan DM + notifikasi sales;
+    selain itu → template terima kasih. api memeriksa teksnya persis sama dengan konstanta. Batas harian per lead
+    tercapai → approval manual."""
+    conn = ctx.conn
+    intent, score = str(cls.get("intent") or "lainnya"), int(cls.get("score") or 0)
+    escalate = intent in ("minta_demo", "keluhan") or score >= QUALIFIED_SCORE
+    important = escalate or str(cls.get("risiko") or "rendah") != "rendah"
+    text, flag = ((reply_policy.HANDOFF_TEXT, reply_policy.HANDOFF_FLAG) if important
+                  else (reply_policy.COMMENT_TEMPLATE_TEXT, reply_policy.TEMPLATE_FLAG))
+    _enabled, _delay, cap = autopilot_settings(conn)
+    flags = [flag] + (["mode_tes"] if test_mode_until() else [])
+    auto = _auto_sent_today(conn, lead_id) < cap
+    flags = (["autopilot"] if auto else ["batas_autopilot"]) + flags
+    payload = {"action": "reply_comment", "ig_account_id": ig_user_id, "target": {"comment_id": comment_id},
+               "text": text, "asset_keys": []}
+    with conn.transaction():
+        kv = conn.execute("SELECT knowledge_version FROM pipeline_runs WHERE id = %s", (rid,)).fetchone()[0]
+        aid = conn.execute(
+            "INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, knowledge_version, "
+            "risk_flags, status, expires_at) VALUES ('reply', %s, %s, %s, %s, %s, 'PENDING', now() + %s) RETURNING id",
+            (rid, json.dumps(payload, ensure_ascii=False), payload_hash(payload, ctx.hmac_key), kv, flags,
+             COMMENT_TTL)).fetchone()[0]
+        _set(conn, rid, "AWAITING_APPROVAL")
+        if escalate and stage in ("NEW", "ENGAGED", "NURTURING"):
+            conn.execute("UPDATE leads SET stage = 'QUALIFIED' WHERE id = %s", (lead_id,))
+    if not auto:
+        _notify(ctx, {"kind": "approval_request", "audience": "approver", "approval_id": aid, "lead_id": lead_id})
+    elif important:
+        reasons = (["eskalasi_sales"] if escalate else []) + (["risiko_tinggi"] if not escalate else [])
+        _notify(ctx, {"kind": "comment_handoff", "audience": "approver", "lead_id": lead_id, "intent": intent,
+                      "reasons": reasons, "info": str(out.get("info_untuk_sales") or "")[:300]})
     return "AWAITING_APPROVAL"
 
 
@@ -371,7 +398,7 @@ def _send(ctx: Ctx, rid: int, lead_id: int, aid: int, call_iggw: Callable[[int],
     state, obj_id, err = job
     if state == "SENT":
         payload, via = conn.execute("SELECT payload_json, decided_via FROM approvals WHERE id = %s", (aid,)).fetchone()
-        thread = "comment" if payload["action"] == "reply_comment" else "dm"   # private_reply = DM
+        thread = "comment" if payload["action"] == "reply_comment" else "dm"
         with conn.transaction():
             conn.execute("INSERT INTO messages (lead_id, thread, direction, text, ig_message_id) "
                          "VALUES (%s, %s, 'out', %s, %s) ON CONFLICT (ig_message_id) DO NOTHING",

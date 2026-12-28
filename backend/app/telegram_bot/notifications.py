@@ -113,7 +113,8 @@ def format_notification(ev: dict[str, Any]) -> str | None:
         why = ", ".join(HANDOFF_REASON.get(r, r) for r in ev.get("reasons") or [])
         info = f"\nInfo untuk sales: {ev['info']}" if ev.get("info") else ""
         return (f"📞 Komentar penting dari lead #{ev['lead_id']} ({why}).\n"
-                "DM serah-terima sudah dikirim otomatis ke orang tersebut — lanjutkan percakapan di DM Instagram."
+                "Balasan ajakan DM sudah dikirim otomatis di kolom komentar. Bila orang itu mengirim DM, draf "
+                "balasannya masuk ke approval kamu (lead potensial)."
                 + info)
     if ev.get("kind") == "content_deleted":
         return f"🗑 Konten #{ev['content_id']} sudah dihapus dari Instagram."

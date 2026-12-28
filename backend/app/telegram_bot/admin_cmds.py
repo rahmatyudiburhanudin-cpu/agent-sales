@@ -96,20 +96,20 @@ AUTOPILOT_HELP = ("Autopilot balasan DM/komentar:\n"
                   "/autopilot on — pertanyaan umum dibalas otomatis (setelah jeda, bisa diambil alih)\n"
                   "/autopilot off — TOMBOL DARURAT: semua balasan kembali disetujui manual\n"
                   "/autopilot jeda <detik> — jeda sebelum terkirim (30–900, default 90)\n"
-                  "/autopilot komentar on|off — komentar IG dibalas otomatis lewat DM (default on); off = darurat")
+                  "/autopilot komentar on|off — komentar IG dibalas otomatis (template) di kolom komentar (default on); off = darurat")
 
 
 def autopilot_text(st: dict) -> str:
     on = "🟢 AKTIF" if st.get("enabled") else "🔴 MATI (semua balasan manual)"
     com = "🟢 AKTIF" if st.get("comments_auto") else "🔴 MATI (balasan komentar disetujui manual)"
-    lines = [f"🤖 Autopilot balasan DM: {on}", f"💬 Komentar → DM otomatis: {com}",
+    lines = [f"🤖 Autopilot balasan DM: {on}", f"💬 Komentar dibalas otomatis (template): {com}",
              f"Jeda pembatalan: {st.get('delay_s')} detik",
              f"Batas otomatis per customer: {st.get('daily_cap_per_lead')}x / 24 jam"]
     if "auto_sent_24h" in st:
         lines.append(f"24 jam terakhir: {st['auto_sent_24h']} terkirim otomatis · {st.get('held_24h', 0)} diambil alih")
     lines += ["", "Otomatis: salam, tanya layanan/lokasi/jam/portofolio, harga dari knowledge.",
               "Selalu ke sales: keluhan, minta demo/penawaran, di luar knowledge, angka/klaim tak dikenal.",
-              "Komentar penting: otomatis dapat DM serah-terima (teks tetap) + notifikasi ke sales. Spam diabaikan."]
+              "Komentar: dibalas di kolom komentar dengan template (tanpa AI penulis). Penting → ajakan DM + notifikasi ke sales. Spam diabaikan."]
     return "\n".join(lines)
 
 
