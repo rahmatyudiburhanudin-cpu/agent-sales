@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 from app.core.db import pooled
 from app.core.secrets import get_secret
 
-from .users import verify_password
+from .users import hash_password, verify_password
 
 router = APIRouter()
 
@@ -214,6 +214,52 @@ def require_role(*roles: str) -> Callable[..., dict[str, Any]]:
             raise HTTPException(status_code=403, detail={"error": "FORBIDDEN_ROLE"})
         return user
     return dep
+
+
+class ChangePasswordBody(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=1, max_length=256)
+
+
+MIN_PASSWORD = 10
+
+
+@router.post("/v1/auth/change-password")
+def change_password(body: ChangePasswordBody, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """User mengganti password SENDIRI. Password lama wajib benar (gagal dihitung ke pembatas tebak password);
+    sukses → semua sesi lama dicabut (perangkat lain logout) dan sesi baru diterbitkan untuk perangkat ini."""
+    new = body.new_password
+    if len(new) < MIN_PASSWORD:
+        raise HTTPException(status_code=422, detail={"error": "PASSWORD_TOO_SHORT", "min": MIN_PASSWORD})
+    if new.strip().lower() == user["email"]:
+        raise HTTPException(status_code=422, detail={"error": "PASSWORD_WEAK"})
+    email_hash = _sha("login:" + user["email"])
+    out: dict[str, Any] | None = None
+    error: str | None = None
+    with pooled(_dsn(), autocommit=True) as conn:
+        fails = conn.execute(f"SELECT count(*) FROM auth_login_failures WHERE email_hash = %s "
+                             f"AND at > now() - interval '{FAILURE_WINDOW}'", (email_hash,)).fetchone()[0]
+        if fails >= MAX_FAILURES:
+            raise HTTPException(status_code=429, detail={"error": "TOO_MANY_ATTEMPTS"})
+        stored = conn.execute("SELECT password_hash FROM users WHERE id = %s", (user["id"],)).fetchone()[0]
+        if not verify_password(body.current_password, stored):
+            conn.execute("INSERT INTO auth_login_failures (email_hash) VALUES (%s)", (email_hash,))
+            _audit(conn, "password_change_failed", user["id"])
+            error = "WRONG_PASSWORD"
+        elif verify_password(new, stored):
+            error = "SAME_PASSWORD"
+        else:
+            with conn.transaction():
+                conn.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(new), user["id"]))
+                conn.execute("UPDATE auth_sessions SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL",
+                             (user["id"],))
+                out = _issue(conn, user, str(uuid.uuid4()))
+                _audit(conn, "password_changed", user["id"])
+    if error == "WRONG_PASSWORD":
+        raise HTTPException(status_code=400, detail={"error": error})
+    if error:
+        raise HTTPException(status_code=422, detail={"error": error})
+    return out
 
 
 @router.get("/v1/me")

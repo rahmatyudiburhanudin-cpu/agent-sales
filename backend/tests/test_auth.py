@@ -185,3 +185,40 @@ def test_cli_reset_password_revokes_sessions(api, db, as_role, user):
     # user sistem (hash bukan scrypt) tidak bisa diberi password lewat CLI
     db.execute("INSERT INTO users (name, email, password_hash, role) VALUES ('Sys','sys@x.id','!','approver')")
     assert reset_password(as_role("app_api"), "sys@x.id") is None
+
+
+def _chpw(api, tok, current, new):
+    return api.post("/v1/auth/change-password", json={"current_password": current, "new_password": new},
+                    headers=_bearer(tok))
+
+
+def test_change_password_self(api, db, user):
+    other = _login(api, user["email"], user["password"]).json()        # sesi di perangkat lain
+    tok = _login(api, user["email"], user["password"]).json()
+    r = _chpw(api, tok["access_token"], user["password"], "password-baru-123")
+    assert r.status_code == 200 and r.json()["refresh_token"]
+    # perangkat lain & token lama di perangkat ini logout; token baru berlaku
+    assert api.get("/v1/me", headers=_bearer(other["access_token"])).status_code == 401
+    assert api.get("/v1/me", headers=_bearer(tok["access_token"])).status_code == 401
+    assert api.get("/v1/me", headers=_bearer(r.json()["access_token"])).status_code == 200
+    assert _login(api, user["email"], user["password"]).status_code == 401
+    assert _login(api, user["email"], "password-baru-123").status_code == 200
+    assert db.execute("SELECT count(*) FROM audit_log WHERE action='password_changed'").fetchone()[0] == 1
+
+
+def test_change_password_rules(api, user):
+    tok = _login(api, user["email"], user["password"]).json()["access_token"]
+    assert _chpw(api, tok, "salah", "password-baru-123").json()["detail"]["error"] == "WRONG_PASSWORD"
+    assert _chpw(api, tok, user["password"], "pendek").json()["detail"]["error"] == "PASSWORD_TOO_SHORT"
+    assert _chpw(api, tok, user["password"], user["password"]).json()["detail"]["error"] in ("SAME_PASSWORD",
+                                                                                            "PASSWORD_TOO_SHORT")
+    assert _chpw(api, tok, user["password"], "MATT@contoh.id").json()["detail"]["error"] == "PASSWORD_WEAK"
+    assert api.post("/v1/auth/change-password", json={"current_password": "a", "new_password": "b" * 12}
+                    ).status_code == 401   # tanpa login
+
+
+def test_change_password_wrong_attempts_rate_limited(api, user):
+    tok = _login(api, user["email"], user["password"]).json()["access_token"]
+    for _ in range(auth.MAX_FAILURES):
+        assert _chpw(api, tok, "salah", "password-baru-123").status_code == 400
+    assert _chpw(api, tok, user["password"], "password-baru-123").status_code == 429

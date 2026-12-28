@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import Nav from "@/components/nav";
 import { getMe } from "@/lib/api";
 
@@ -37,15 +39,15 @@ export default async function DashLayout({ children }: { children: React.ReactNo
           <Nav pending={me.pending_approvals} variant="side" isAdmin={me.role === "admin"} />
         </div>
         <div className="space-y-3 border-t border-slate-100 px-1 pt-4">
-          <div className="flex items-center gap-2 px-2">
+          <Link href="/account" title="Akun saya & ganti password" className="flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-slate-50">
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white">
               {initials}
             </span>
             <div className="min-w-0">
               <p className="truncate text-sm font-medium text-slate-800">{me.name}</p>
-              <p className="text-xs text-slate-400">{ROLE_LABEL[me.role]}</p>
+              <p className="text-xs text-slate-400">{ROLE_LABEL[me.role]} · Akun saya</p>
             </div>
-          </div>
+          </Link>
           <Logout />
         </div>
       </aside>
@@ -55,7 +57,9 @@ export default async function DashLayout({ children }: { children: React.ReactNo
         <div className="flex items-center justify-between">
           <p className="text-sm font-semibold">ARA Sales Agent</p>
           <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-500">{me.name}</span>
+            <Link href="/account" className="text-xs text-slate-500 underline-offset-2 hover:underline">
+              {me.name}
+            </Link>
             <Logout compact />
           </div>
         </div>
