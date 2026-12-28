@@ -1,0 +1,208 @@
+"""Endpoint dashboard /v1/*: role, keputusan approval lewat web (jalur sama dengan Telegram), leads, content."""
+import json
+
+import pytest
+from ara_common import payload_hash
+from fastapi.testclient import TestClient
+
+import app.api.main as api_main
+from app.api.users import add_user
+
+KEY = "h" * 64
+
+
+@pytest.fixture()
+def env(db, seed, pg_cluster, as_role, monkeypatch):
+    monkeypatch.setenv("JWT_SIGNING_KEY", "j" * 40)
+    monkeypatch.setenv("PAYLOAD_HMAC_KEY", KEY)
+    monkeypatch.setenv("API_DATABASE_URL",
+                       f"host=127.0.0.1 port={pg_cluster['port']} dbname=ara_test user=app_api")
+    api = TestClient(api_main.app)
+    a = as_role("app_api")
+    tokens, ids = {}, {}
+    for role in ("admin", "approver", "viewer"):
+        uid, pw = add_user(a, name=f"Web {role}", email=f"{role}@web.id", role=role, telegram_id=None)
+        r = api.post("/v1/auth/login", json={"email": f"{role}@web.id", "password": pw})
+        tokens[role], ids[role] = r.json()["access_token"], uid
+    return {"api": api, "db": db, "seed": seed, "w": as_role("app_worker"), "tok": tokens, "uid": ids}
+
+
+def hdr(env, role):
+    return {"Authorization": f"Bearer {env['tok'][role]}"}
+
+
+def pending(env, *, subject_type="content", text="Caption tes ARA", subject_id=1, flags="{}", days=1):
+    p = {"action": "publish_post", "ig_account_id": "17841400000000001", "text": text, "asset_keys": []}
+    aid = env["w"].execute(
+        "INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, risk_flags, status, expires_at) "
+        "VALUES (%s, %s, %s, %s, %s, 'PENDING', now() + make_interval(days => %s)) RETURNING id",
+        (subject_type, subject_id, json.dumps(p), payload_hash(p, KEY.encode()), flags, days)).fetchone()[0]
+    h = env["db"].execute("SELECT payload_hash FROM approvals WHERE id = %s", (aid,)).fetchone()[0]
+    return aid, h[:16]
+
+
+def bypass(env, sql, *args):
+    """Ubah baris approval melewati trigger guard (simulasi DB dibobol / waktu berlalu) — khusus tes."""
+    env["db"].execute("SET session_replication_role = replica")
+    try:
+        env["db"].execute(sql, args)
+    finally:
+        env["db"].execute("SET session_replication_role = DEFAULT")
+
+
+# ------------------------------------------------------------------ akses
+def test_requires_login(env):
+    for path in ("/v1/approvals", "/v1/leads", "/v1/content", "/v1/approvals/1", "/v1/users/assignable"):
+        assert env["api"].get(path).status_code == 401
+
+
+def test_viewer_reads_but_cannot_decide(env):
+    aid, hp = pending(env)
+    assert env["api"].get("/v1/approvals", headers=hdr(env, "viewer")).status_code == 200
+    r = env["api"].post(f"/v1/approvals/{aid}/decide", json={"decision": "approve", "hash_prefix": hp},
+                        headers=hdr(env, "viewer"))
+    assert r.status_code == 403
+    r = env["api"].patch(f"/v1/leads/{env['seed']['lead']}", json={"stage": "WON"}, headers=hdr(env, "viewer"))
+    assert r.status_code == 403
+
+
+# ------------------------------------------------------------------ approvals
+def test_list_pending_ordered_by_expiry(env):
+    late, _ = pending(env, text="nanti", days=3)
+    soon, _ = pending(env, text="segera", days=1)
+    items = env["api"].get("/v1/approvals", headers=hdr(env, "viewer")).json()["items"]
+    assert [i["id"] for i in items] == [soon, late]
+    assert items[0]["preview"] == "segera" and items[0]["status"] == "PENDING"
+    assert env["api"].get("/v1/approvals?status=BOHONG", headers=hdr(env, "viewer")).status_code == 422
+
+
+def test_web_approve_records_web_and_audit(env):
+    aid, hp = pending(env)
+    r = env["api"].post(f"/v1/approvals/{aid}/decide", json={"decision": "approve", "hash_prefix": hp},
+                        headers=hdr(env, "approver"))
+    assert r.status_code == 200 and r.json()["status"] == "APPROVED"
+    row = env["db"].execute("SELECT decided_via, decided_by, telegram_user_id FROM approvals WHERE id=%s",
+                            (aid,)).fetchone()
+    assert row == ("web", env["uid"]["approver"], None)
+    audit = env["db"].execute("SELECT actor, hashes_json FROM audit_log WHERE action='approval_approve'").fetchone()
+    assert audit[0] == f"user:{env['uid']['approver']}" and audit[1]["via"] == "web"
+    # keputusan kedua ditolak
+    r = env["api"].post(f"/v1/approvals/{aid}/decide", json={"decision": "reject", "hash_prefix": hp},
+                        headers=hdr(env, "admin"))
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "ALREADY_DECIDED"
+
+
+def test_web_decide_same_guards_as_telegram(env):
+    aid, hp = pending(env)
+    bad = env["api"].post(f"/v1/approvals/{aid}/decide", json={"decision": "approve", "hash_prefix": "0" * 16},
+                          headers=hdr(env, "approver"))
+    assert bad.json()["detail"]["error"] == "HASH_MISMATCH"
+    # isi diubah langsung di DB (penyerang mematikan trigger) → HMAC tidak cocok
+    bypass(env, "UPDATE approvals SET payload_json = jsonb_set(payload_json, '{text}', '\"palsu\"') "
+                "WHERE id=%s", aid)
+    r = env["api"].post(f"/v1/approvals/{aid}/decide", json={"decision": "approve", "hash_prefix": hp},
+                        headers=hdr(env, "approver"))
+    assert r.json()["detail"]["error"] == "PAYLOAD_TAMPERED"
+    revise = env["api"].post(f"/v1/approvals/{aid}/decide", json={"decision": "revise", "hash_prefix": hp},
+                             headers=hdr(env, "approver"))
+    assert revise.json()["detail"]["error"] == "NOTE_REQUIRED"
+
+
+def test_web_decide_expired(env):
+    aid, hp = pending(env)
+    bypass(env, "UPDATE approvals SET expires_at = now() - interval '1 minute' WHERE id=%s", aid)
+    r = env["api"].post(f"/v1/approvals/{aid}/decide", json={"decision": "approve", "hash_prefix": hp},
+                        headers=hdr(env, "approver"))
+    assert r.json()["detail"]["error"] == "EXPIRED"
+
+
+def test_web_edit_approve(env):
+    aid, hp = pending(env)
+    r = env["api"].post(f"/v1/approvals/{aid}/edit-approve", json={"hash_prefix": hp, "text": "  Caption baru  "},
+                        headers=hdr(env, "admin"))
+    assert r.status_code == 200
+    new = r.json()
+    assert new["status"] == "APPROVED" and new["payload"]["text"] == "Caption baru"
+    old = env["db"].execute("SELECT status FROM approvals WHERE id=%s", (aid,)).fetchone()[0]
+    assert old == "SUPERSEDED"
+    row = env["db"].execute("SELECT decided_via, edited_by_human, supersedes_approval_id FROM approvals WHERE id=%s",
+                            (new["id"],)).fetchone()
+    assert row == ("web", True, aid)
+
+
+def test_web_edit_banned_claim(env):
+    env["db"].execute("UPDATE brands SET banned_claims = '{termurah}'")
+    aid, hp = pending(env)
+    r = env["api"].post(f"/v1/approvals/{aid}/edit-approve", json={"hash_prefix": hp, "text": "Kami TERMURAH"},
+                        headers=hdr(env, "admin"))
+    assert r.status_code == 422 and r.json()["detail"]["error"] == "BANNED_CLAIM"
+
+
+def test_approval_detail_with_reply_context(env):
+    lead = env["seed"]["lead"]
+    env["db"].execute("INSERT INTO messages (lead_id, thread, direction, text, ig_message_id) "
+                      "VALUES (%s, 'dm', 'in', 'Halo, berapa harga Corevo?', 'm1')", (lead,))
+    run = env["w"].execute("INSERT INTO pipeline_runs (kind, lead_id, status) VALUES ('lead', %s, 'DRAFTING') "
+                           "RETURNING id", (lead,)).fetchone()[0]
+    aid, _ = pending(env, subject_type="reply", subject_id=run)
+    d = env["api"].get(f"/v1/approvals/{aid}", headers=hdr(env, "viewer")).json()
+    assert d["subject_type"] == "reply" and d["context"]["username"] == "budi_customer"
+    assert d["context"]["messages"][-1]["text"] == "Halo, berapa harga Corevo?"
+    assert d["decided_via"] is None and d["edited_by_human"] is False
+    assert env["api"].get("/v1/approvals/999999", headers=hdr(env, "viewer")).status_code == 404
+
+
+# ------------------------------------------------------------------ leads
+def test_leads_list_detail_and_patch(env):
+    lead = env["seed"]["lead"]
+    items = env["api"].get("/v1/leads", headers=hdr(env, "viewer")).json()["items"]
+    assert [i["id"] for i in items] == [lead] and items[0]["stage"] == "NEW"
+
+    r = env["api"].patch(f"/v1/leads/{lead}", json={"stage": "WON", "assigned_to": env["uid"]["approver"]},
+                         headers=hdr(env, "approver"))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["stage"] == "WON" and body["won_at"] and body["assigned_to"]["id"] == env["uid"]["approver"]
+    audit = env["db"].execute("SELECT hashes_json FROM audit_log WHERE action='lead_update'").fetchone()[0]
+    assert audit == {"stage": ["NEW", "WON"], "assigned_to": [None, env["uid"]["approver"]]}
+
+    mine = env["api"].get("/v1/leads?assigned_to_me=true", headers=hdr(env, "approver")).json()["items"]
+    assert [i["id"] for i in mine] == [lead]
+    assert env["api"].get("/v1/leads?stage=WON", headers=hdr(env, "viewer")).json()["items"]
+
+    r = env["api"].patch(f"/v1/leads/{lead}", json={"stage": "NURTURING", "unassign": True},
+                         headers=hdr(env, "admin"))
+    assert r.json()["won_at"] is None and r.json()["assigned_to"] is None
+
+
+def test_lead_patch_rejects_bad_input(env):
+    lead = env["seed"]["lead"]
+    for body, err in [({"stage": "MENANG"}, "BAD_STAGE"), ({}, "NOTHING_TO_UPDATE"),
+                      ({"assigned_to": env["uid"]["viewer"]}, "BAD_ASSIGNEE"),
+                      ({"assigned_to": env["seed"]["approver"]}, "BAD_ASSIGNEE")]:  # tanpa password = bukan user dashboard
+        r = env["api"].patch(f"/v1/leads/{lead}", json=body, headers=hdr(env, "admin"))
+        assert r.status_code == 422 and r.json()["detail"]["error"] == err, body
+    # gagal di tengah → tidak ada yang berubah (satu transaksi)
+    r = env["api"].patch(f"/v1/leads/{lead}", json={"stage": "WON", "assigned_to": env["uid"]["viewer"]},
+                         headers=hdr(env, "admin"))
+    assert r.status_code == 422
+    assert env["db"].execute("SELECT stage FROM leads WHERE id=%s", (lead,)).fetchone()[0] == "NEW"
+    env["db"].execute("UPDATE leads SET anonymized_at = now() WHERE id=%s", (lead,))
+    r = env["api"].patch(f"/v1/leads/{lead}", json={"stage": "WON"}, headers=hdr(env, "admin"))
+    assert r.status_code == 409
+
+
+def test_assignable_excludes_system_and_viewer(env):
+    names = [u["name"] for u in env["api"].get("/v1/users/assignable", headers=hdr(env, "viewer")).json()["items"]]
+    assert sorted(names) == ["Web admin", "Web approver"]
+
+
+# ------------------------------------------------------------------ content
+def test_content_list_hides_eval(env):
+    w = env["w"]
+    for status, cap in [("SCHEDULED", "Post A"), ("EVAL", "uji massal"), ("PUBLISHED", "Post B")]:
+        w.execute("INSERT INTO content_items (format, caption, status) VALUES ('feed', %s, %s)", (cap, status))
+    items = env["api"].get("/v1/content", headers=hdr(env, "viewer")).json()["items"]
+    assert [i["caption_preview"] for i in items] == ["Post B", "Post A"]
+    only = env["api"].get("/v1/content?status=PUBLISHED", headers=hdr(env, "viewer")).json()["items"]
+    assert [i["status"] for i in only] == ["PUBLISHED"]

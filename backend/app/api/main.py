@@ -294,38 +294,45 @@ class DecideBody(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
+def decide_core(conn: psycopg.Connection, user: dict[str, Any], *, approval_id: int, decision: str,
+                hash_prefix: str, note: str | None, via: str, telegram_user_id: int | None) -> dict[str, Any]:
+    """Keputusan manusia (§5), dipakai Telegram DAN dashboard: approval PENDING + belum kedaluwarsa +
+    payload_hash cocok + HMAC isi valid. Hanya api_role yang bisa menulis APPROVED/REJECTED (trigger DB).
+    `conn` non-autocommit (satu transaksi, baris dikunci FOR UPDATE)."""
+    if decision == "revise" and not (note or "").strip():
+        raise HTTPException(status_code=422, detail={"error": "NOTE_REQUIRED"})
+    status = {"approve": "APPROVED", "reject": "REJECTED", "revise": "REVISION"}[decision]
+    key = get_secret("payload_hmac_key").encode()
+    row = conn.execute("SELECT payload_json, payload_hash, status, expires_at < now(), anonymized_at "
+                       "FROM approvals WHERE id = %s FOR UPDATE", (approval_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
+    payload, h, current, expired, anonymized = row
+    if current != "PENDING":
+        raise HTTPException(status_code=409, detail={"error": "ALREADY_DECIDED", "status": current})
+    if expired or anonymized:
+        raise HTTPException(status_code=409, detail={"error": "EXPIRED"})
+    if not hmac.compare_digest(h[:16], hash_prefix):
+        raise HTTPException(status_code=409, detail={"error": "HASH_MISMATCH"})  # tombol/halaman lama atau palsu
+    if not verify_payload_hash(payload, h, key):
+        raise HTTPException(status_code=409, detail={"error": "PAYLOAD_TAMPERED"})  # isi DB berubah
+    conn.execute("UPDATE approvals SET status = %s, decided_by = %s, decided_via = %s, "
+                 "telegram_user_id = %s, note = %s, decided_at = now() WHERE id = %s",
+                 (status, user["id"], via, telegram_user_id, (note or "").strip() or None, approval_id))
+    conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) "
+                 "VALUES (%s, %s, 'approval', %s, %s)",
+                 (f"user:{user['id']}", f"approval_{decision}", approval_id,
+                  json.dumps({"payload_hash": h, "via": via})))
+    return _approval_view(conn.execute(_APPROVAL_SQL, (approval_id,)).fetchone())
+
+
 @app.post("/internal/telegram/approval/decide", dependencies=[Depends(require_service_token)])
 def telegram_decide(body: DecideBody) -> dict[str, Any]:
-    """Keputusan manusia lewat Telegram (§5): approver terdaftar + payload_hash cocok + HMAC isi valid.
-    Hanya api_role yang bisa menulis APPROVED/REJECTED (dijaga juga trigger DB)."""
-    if body.decision == "revise" and not (body.note or "").strip():
-        raise HTTPException(status_code=422, detail={"error": "NOTE_REQUIRED"})
-    status = {"approve": "APPROVED", "reject": "REJECTED", "revise": "REVISION"}[body.decision]
-    key = get_secret("payload_hmac_key").encode()
     with pooled(dsn()) as conn:
         user = _approver(conn, body.telegram_user_id, "approval_decide")
-        row = conn.execute("SELECT payload_json, payload_hash, status, expires_at < now(), anonymized_at "
-                           "FROM approvals WHERE id = %s FOR UPDATE", (body.approval_id,)).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
-        payload, h, current, expired, anonymized = row
-        if current != "PENDING":
-            raise HTTPException(status_code=409, detail={"error": "ALREADY_DECIDED", "status": current})
-        if expired or anonymized:
-            raise HTTPException(status_code=409, detail={"error": "EXPIRED"})
-        if not hmac.compare_digest(h[:16], body.hash_prefix):
-            raise HTTPException(status_code=409, detail={"error": "HASH_MISMATCH"})  # tombol lama/dipalsukan
-        if not verify_payload_hash(payload, h, key):
-            raise HTTPException(status_code=409, detail={"error": "PAYLOAD_TAMPERED"})  # isi DB berubah
-        conn.execute("UPDATE approvals SET status = %s, decided_by = %s, decided_via = 'telegram', "
-                     "telegram_user_id = %s, note = %s, decided_at = now() WHERE id = %s",
-                     (status, user["id"], body.telegram_user_id, (body.note or "").strip() or None, body.approval_id))
-        conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) "
-                     "VALUES (%s, %s, 'approval', %s, %s)",
-                     (f"user:{user['id']}", f"approval_{body.decision}", body.approval_id,
-                      json.dumps({"payload_hash": h})))
-        row = conn.execute(_APPROVAL_SQL, (body.approval_id,)).fetchone()
-    return _approval_view(row)
+        return decide_core(conn, user, approval_id=body.approval_id, decision=body.decision,
+                           hash_prefix=body.hash_prefix, note=body.note, via="telegram",
+                           telegram_user_id=body.telegram_user_id)
 
 
 class EditApproveBody(BaseModel):
@@ -335,49 +342,56 @@ class EditApproveBody(BaseModel):
     text: str = Field(min_length=1, max_length=2200)
 
 
+def edit_approve_core(conn: psycopg.Connection, user: dict[str, Any], *, approval_id: int, hash_prefix: str,
+                      text: str, via: str, telegram_user_id: int | None) -> dict[str, Any]:
+    """Edit & Approve (§4.1, §5), dipakai Telegram DAN dashboard: teks diedit manusia → approval BARU APPROVED
+    (edited_by_human, supersedes_approval_id) dengan hash baru; approval lama → SUPERSEDED. Satu transaksi."""
+    key = get_secret("payload_hmac_key").encode()
+    text = text.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail={"error": "EMPTY_TEXT"})
+    row = conn.execute("SELECT subject_type, subject_id, payload_json, payload_hash, knowledge_version, risk_flags, "
+                       "status, expires_at, expires_at < now(), anonymized_at FROM approvals "
+                       "WHERE id = %s FOR UPDATE", (approval_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
+    stype, sid, payload, h, kv, flags, current, expires_at, expired, anonymized = row
+    if current != "PENDING":
+        raise HTTPException(status_code=409, detail={"error": "ALREADY_DECIDED", "status": current})
+    if expired or anonymized:
+        raise HTTPException(status_code=409, detail={"error": "EXPIRED"})
+    if not hmac.compare_digest(h[:16], hash_prefix):
+        raise HTTPException(status_code=409, detail={"error": "HASH_MISMATCH"})
+    if not verify_payload_hash(payload, h, key):
+        raise HTTPException(status_code=409, detail={"error": "PAYLOAD_TAMPERED"})
+    if stype == "reply" and len(text) > 1000:  # batas DM Instagram
+        raise HTTPException(status_code=422, detail={"error": "TOO_LONG", "detail": "maks 1000 karakter"})
+    banned = [b for (arr,) in conn.execute("SELECT banned_claims FROM brands") for b in arr]
+    hits = [b for b in banned if b and b.lower() in text.lower()]
+    if hits:
+        raise HTTPException(status_code=422, detail={"error": "BANNED_CLAIM", "detail": hits})
+    new_payload = dict(payload, text=text)
+    new_hash = payload_hash(new_payload, key)
+    conn.execute("UPDATE approvals SET status = 'SUPERSEDED' WHERE id = %s", (approval_id,))
+    new_id = conn.execute(
+        "INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, knowledge_version, risk_flags, "
+        "status, edited_by_human, supersedes_approval_id, decided_by, decided_via, telegram_user_id, decided_at, "
+        "expires_at) VALUES (%s,%s,%s,%s,%s,%s,'APPROVED',true,%s,%s,%s,%s,now(),%s) RETURNING id",
+        (stype, sid, json.dumps(new_payload, ensure_ascii=False), new_hash, kv, flags, approval_id,
+         user["id"], via, telegram_user_id, expires_at)).fetchone()[0]
+    conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) "
+                 "VALUES (%s, 'approval_edit_approve', 'approval', %s, %s)",
+                 (f"user:{user['id']}", new_id, json.dumps({"old_hash": h, "new_hash": new_hash,
+                                                             "supersedes": approval_id, "via": via})))
+    return _approval_view(conn.execute(_APPROVAL_SQL, (new_id,)).fetchone())
+
+
 @app.post("/internal/telegram/approval/edit-approve", dependencies=[Depends(require_service_token)])
 def telegram_edit_approve(body: EditApproveBody) -> dict[str, Any]:
-    """Edit & Approve (§4.1, §5): teks diedit manusia → approval BARU APPROVED (edited_by_human,
-    supersedes_approval_id) dengan hash baru; approval lama → SUPERSEDED. Satu transaksi."""
-    key = get_secret("payload_hmac_key").encode()
-    text = body.text.strip()
     with pooled(dsn()) as conn:
         user = _approver(conn, body.telegram_user_id, "approval_edit")
-        row = conn.execute("SELECT subject_type, subject_id, payload_json, payload_hash, knowledge_version, risk_flags, "
-                           "status, expires_at, expires_at < now(), anonymized_at FROM approvals "
-                           "WHERE id = %s FOR UPDATE", (body.approval_id,)).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
-        stype, sid, payload, h, kv, flags, current, expires_at, expired, anonymized = row
-        if current != "PENDING":
-            raise HTTPException(status_code=409, detail={"error": "ALREADY_DECIDED", "status": current})
-        if expired or anonymized:
-            raise HTTPException(status_code=409, detail={"error": "EXPIRED"})
-        if not hmac.compare_digest(h[:16], body.hash_prefix):
-            raise HTTPException(status_code=409, detail={"error": "HASH_MISMATCH"})
-        if not verify_payload_hash(payload, h, key):
-            raise HTTPException(status_code=409, detail={"error": "PAYLOAD_TAMPERED"})
-        if stype == "reply" and len(text) > 1000:  # batas DM Instagram
-            raise HTTPException(status_code=422, detail={"error": "TOO_LONG", "detail": "maks 1000 karakter"})
-        banned = [b for (arr,) in conn.execute("SELECT banned_claims FROM brands") for b in arr]
-        hits = [b for b in banned if b and b.lower() in text.lower()]
-        if hits:
-            raise HTTPException(status_code=422, detail={"error": "BANNED_CLAIM", "detail": hits})
-        new_payload = dict(payload, text=text)
-        new_hash = payload_hash(new_payload, key)
-        conn.execute("UPDATE approvals SET status = 'SUPERSEDED' WHERE id = %s", (body.approval_id,))
-        new_id = conn.execute(
-            "INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, knowledge_version, risk_flags, "
-            "status, edited_by_human, supersedes_approval_id, decided_by, decided_via, telegram_user_id, decided_at, "
-            "expires_at) VALUES (%s,%s,%s,%s,%s,%s,'APPROVED',true,%s,%s,'telegram',%s,now(),%s) RETURNING id",
-            (stype, sid, json.dumps(new_payload, ensure_ascii=False), new_hash, kv, flags, body.approval_id,
-             user["id"], body.telegram_user_id, expires_at)).fetchone()[0]
-        conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) "
-                     "VALUES (%s, 'approval_edit_approve', 'approval', %s, %s)",
-                     (f"user:{user['id']}", new_id, json.dumps({"old_hash": h, "new_hash": new_hash,
-                                                                 "supersedes": body.approval_id})))
-        row = conn.execute(_APPROVAL_SQL, (new_id,)).fetchone()
-    return _approval_view(row)
+        return edit_approve_core(conn, user, approval_id=body.approval_id, hash_prefix=body.hash_prefix,
+                                 text=body.text, via="telegram", telegram_user_id=body.telegram_user_id)
 
 
 AUDIENCE_ROLES = {"admin": ("admin",), "approver": ("admin", "approver")}
@@ -426,6 +440,8 @@ def telegram_cost(telegram_user_id: int = Query(...)) -> dict[str, Any]:
 
 from .auth import router as _auth_router  # noqa: E402
 from .autopilot import router as _autopilot_router  # noqa: E402 — setelah semua helper di atas terdefinisi
+from .dashboard import router as _dashboard_router  # noqa: E402
 
 app.include_router(_autopilot_router)
 app.include_router(_auth_router)
+app.include_router(_dashboard_router)
