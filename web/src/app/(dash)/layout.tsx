@@ -34,7 +34,7 @@ export default async function DashLayout({ children }: { children: React.ReactNo
           <p className="text-xs text-slate-400">Dashboard</p>
         </div>
         <div className="mt-6 flex-1">
-          <Nav pending={me.pending_approvals} variant="side" />
+          <Nav pending={me.pending_approvals} variant="side" isAdmin={me.role === "admin"} />
         </div>
         <div className="space-y-3 border-t border-slate-100 px-1 pt-4">
           <div className="flex items-center gap-2 px-2">
@@ -60,7 +60,7 @@ export default async function DashLayout({ children }: { children: React.ReactNo
           </div>
         </div>
         <div className="mt-2">
-          <Nav pending={me.pending_approvals} variant="top" />
+          <Nav pending={me.pending_approvals} variant="top" isAdmin={me.role === "admin"} />
         </div>
       </header>
 

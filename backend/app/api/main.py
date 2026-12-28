@@ -453,8 +453,10 @@ from .auth import router as _auth_router  # noqa: E402
 from .autopilot import router as _autopilot_router  # noqa: E402 — setelah semua helper di atas terdefinisi
 from .dashboard import router as _dashboard_router  # noqa: E402
 from .takedown import router as _takedown_router  # noqa: E402
+from .admin_users import router as _admin_users_router  # noqa: E402
 
 app.include_router(_autopilot_router)
 app.include_router(_auth_router)
 app.include_router(_dashboard_router)
 app.include_router(_takedown_router)
+app.include_router(_admin_users_router)

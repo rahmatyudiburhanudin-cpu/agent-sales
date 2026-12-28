@@ -46,7 +46,7 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def add_user(conn: psycopg.Connection, *, name: str, email: str, role: str,
-             telegram_id: int | None) -> tuple[int, str]:
+             telegram_id: int | None, actor: str = "cli") -> tuple[int, str]:
     if role not in ROLES:
         raise ValueError(f"role harus salah satu dari {ROLES}")
     password = secrets.token_urlsafe(12)
@@ -55,11 +55,11 @@ def add_user(conn: psycopg.Connection, *, name: str, email: str, role: str,
         "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
         (name, email.strip().lower(), hash_password(password), role, telegram_id, telegram_id)).fetchone()[0]
     conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id) "
-                 "VALUES ('cli', 'user_add', 'user', %s)", (uid,))
+                 "VALUES (%s, 'user_add', 'user', %s)", (actor, uid))
     return uid, password
 
 
-def reset_password(conn: psycopg.Connection, email: str) -> str | None:
+def reset_password(conn: psycopg.Connection, email: str, actor: str = "cli") -> str | None:
     """Password baru acak + cabut semua sesi dashboard. None bila email tidak ada / user sistem."""
     password = secrets.token_urlsafe(12)
     with conn.transaction():
@@ -69,7 +69,7 @@ def reset_password(conn: psycopg.Connection, email: str) -> str | None:
             return None
         conn.execute("UPDATE auth_sessions SET revoked_at = now() WHERE user_id = %s AND revoked_at IS NULL", (row[0],))
         conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id) "
-                     "VALUES ('cli', 'user_reset_password', 'user', %s)", (row[0],))
+                     "VALUES (%s, 'user_reset_password', 'user', %s)", (actor, row[0]))
     return password
 
 

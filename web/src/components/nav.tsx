@@ -8,6 +8,7 @@ const ITEMS = [
   { href: "/approvals", label: "Approvals", icon: "✓", badge: true },
   { href: "/leads", label: "Leads", icon: "☺" },
   { href: "/content", label: "Content", icon: "▤" },
+  { href: "/users", label: "Users", icon: "⚙", adminOnly: true },
 ];
 
 function active(path: string, href: string) {
@@ -15,12 +16,12 @@ function active(path: string, href: string) {
 }
 
 /** Navigasi dashboard: sidebar di desktop, baris geser horizontal di HP. */
-export default function Nav({ pending, variant }: { pending: number; variant: "side" | "top" }) {
+export default function Nav({ pending, variant, isAdmin = false }: { pending: number; variant: "side" | "top"; isAdmin?: boolean }) {
   const path = usePathname();
   const side = variant === "side";
   return (
     <nav className={side ? "flex flex-col gap-1" : "flex gap-1 overflow-x-auto"}>
-      {ITEMS.map((it) => {
+      {ITEMS.filter((it) => !("adminOnly" in it && it.adminOnly) || isAdmin).map((it) => {
         const on = active(path, it.href);
         return (
           <Link
