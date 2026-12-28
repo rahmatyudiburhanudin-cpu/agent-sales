@@ -424,6 +424,8 @@ def telegram_cost(telegram_user_id: int = Query(...)) -> dict[str, Any]:
         return cost_summary(conn)
 
 
+from .auth import router as _auth_router  # noqa: E402
 from .autopilot import router as _autopilot_router  # noqa: E402 — setelah semua helper di atas terdefinisi
 
 app.include_router(_autopilot_router)
+app.include_router(_auth_router)

@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-16 · Fase berjalan: **Fase 0 (Fondasi)** · Tes: **283 lolos** (10 `ara_common` + 273 backend; tes live opsional di-skip)
+> Terakhir diperbarui: 2026-12-28 · Fase berjalan: **Fase 3 (Dashboard minimal)** · Tes: **296 lolos** (10 `ara_common` + 286 backend; tes live opsional di-skip)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -141,7 +141,10 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] `kb sync` + `STALE` (§6.6): `python -m app.engine.knowledge sync [--minor]|status` dan otomatis saat worker start (knowledge ikut image; default material). Hash isi pack & file harga (migrasi 0008); `--minor` ditolak bila file harga berubah. Material → approval konten PENDING/APPROVED (tanpa publish_job) & konten AWAITING_APPROVAL/SCHEDULED → STALE; worker memakai caption terakhir (termasuk hasil Edit & Approve) → QA ulang dengan knowledge baru → approval baru; notifikasi `knowledge_updated`. Tes `test_knowledge_sync.py` (3)
 
 ## Fase 3 / Pilot — Dashboard minimal + hardening (§7, §11)
-- [ ] Login, Approvals, Leads, daftar Content (Next.js 15)
+- [x] **Backend auth dashboard** (§7 Login, §8.4) `app/api/auth.py` + migrasi **0012** (`auth_sessions`, `auth_login_failures`): `POST /v1/auth/login|refresh|logout`, `GET /v1/me`, dependency `current_user` / `require_role(...)` untuk endpoint dashboard berikutnya. Access token JWT HS256 15 menit (secret `jwt_signing_key`, min. 32 karakter; tanpa dependensi baru), refresh token acak 7 hari disimpan sebagai hash sha256, **dirotasi** tiap dipakai; token lama dipakai ulang → seluruh family dicabut + `audit_log refresh_reuse`. Logout / user dinonaktifkan langsung memutus akses (cek DB tiap request). Pembatas tebak password: 5 gagal / 15 menit per hash email → 429; email tidak terdaftar memakai hash dummy (waktu respons sama). Password tetap **scrypt** (sejak Fase 0, §8.4 menyebut Argon2id). Path `/v1/*` tetap **internal** (dipanggil BFF Next.js, bukan internet). Tes `test_auth.py` (13). **Belum:** pembersihan baris lama `auth_login_failures`
+- [x] **Scaffold `web/` (Next.js 15.5, React 19, Tailwind 4) + Login** (BFF): `src/lib/session.ts` (cookie `__Host-ara_at`/`__Host-ara_rt` di produksi = Secure + host-only + HttpOnly + SameSite=Lax; `ara_at`/`ara_rt` saat dev http), route handler `/api/auth/login|logout|expired` (cek `Origin` = host → CSRF; redirect `Location` relatif karena `req.url` di route handler = alamat bind server, bukan domain publik), `src/middleware.ts` (tanpa sesi → `/login?next=`, access hilang + refresh ada → rotasi token & teruskan ke request yang sama), `src/lib/api.ts` (`apiGet` server-only; 401 → hapus cookie → `/login`), layout dashboard + beranda. Env web: `API_URL` (alamat api di jaringan internal). Diuji end-to-end 2026-12-28 (Postgres sementara + api + `next start`): login, password salah, tanpa Origin 403, rotasi di middleware, refresh lama dipakai ulang → family dicabut, logout, `?next=//evil.com` diabaikan, `/v1/*` dari internet 404. **Belum:** tes otomatis frontend, Dockerfile/service `web` di Railway
+- [ ] Endpoint api dashboard (`/v1/approvals`, `/v1/leads`, `/v1/content`) memakai `require_role`
+- [ ] Halaman Approvals, Leads, daftar Content (Next.js 15)
 - [ ] Uji keamanan (route publik, GRANT/trigger, ACL Redis, REVOKE ledger), backup, runbook
 
 ## Fase 5–6 — [Nanti]
@@ -176,6 +179,8 @@ Simpan sebagai file di `infra/secrets/` (satu nilai per file, tanpa newline). Li
 | `kenari_api_key` | tes live kenari (`ARA_LIVE_KENARI=1`, model via `ARA_KENARI_MODEL`) |
 
 ### Catatan teknis penting
+- **Jangan `raise` di dalam blok `conn.transaction()` bila tulisan sebelumnya harus tetap tersimpan** (2026-12-28): exception membuat psycopg me-ROLLBACK. Contoh nyata di `auth.refresh`: pencabutan family saat refresh token dicuri ikut dibatalkan → token curian tetap berlaku. Pola yang benar: simpan hasil di variabel, keluar dari blok transaksi, baru `raise`.
+- **Migrasi Railway (2026-12-28):** akun Railway lama mati; variabel lama dibackup di luar repo, file import siap pakai di `infra/secrets/railway/1-…4-*.env` (format reference `${{…}}`; `4-api.env` baru, `BACKUP_S3_*`/`MEDIA_S3_*` kosong karena bucket lama ikut hilang). Database staging dibuat baru (hanya data tes).
 - Publish: bila retry menemukan container sudah PUBLISHED (publish sebelumnya sukses tapi jawaban timeout), `ig_object_id` bisa kosong — post tetap tercatat PUBLISHED tanpa dobel. Field Graph API (`content_publishing_limit`, `status_code`) diverifikasi ulang saat Meta App dibuat.
 - **Uji /briefbaca pertama (2026-12-16):** vision membaca screenshot Corevo dengan akurat, tapi caption memuat **nama karyawan** dari screenshot + angka internal, dan menyebut 3 paket harga sekaligus. Perbaikan `content-v4`: Pembaca Foto menyamarkan nama/kontak/angka internal (nama hanya di `nama_terlihat` untuk cek sistem, tidak diteruskan ke Penulis); Penulis 400–900 karakter, satu pesan, satu paket harga relevan; QA menolak nama/data internal dari foto; **cek kode** menolak caption yang memuat nama dari foto → tulis ulang. Tes +1.
 - **koma.run (uji massal 2026-12-15):** model DeepSeek V4.1 Flash di koma memakai *reasoning tokens* yang dihitung sebagai output → `max_tokens` analis 1500, penulis 2000. Provider kadang 503 → cost-gateway kini menjawab `503 PROVIDER_UNAVAILABLE` (sebelumnya crash 500) dan pipeline mencoba ulang sekali. Hasil akhir koma.run: **15/15 lolos, rata-rata 17 detik & Rp30 per konten** ([`eval/2026-12-15-uji-massal-koma.md`](eval/2026-12-15-uji-massal-koma.md)).
