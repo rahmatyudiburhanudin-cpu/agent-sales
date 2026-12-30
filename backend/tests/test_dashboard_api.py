@@ -250,3 +250,22 @@ def test_summary(env):
     assert s["content"]["by_status"] == {"PUBLISHED": 1} and s["content"]["published_30d"] == 1
     assert s["cost"]["month_total_idr"] == 0 and "budgets" in s["cost"]
     assert env["api"].get("/v1/summary").status_code == 401
+
+
+def test_usage_split_by_kind(env):
+    db = env["db"]
+    for svc, model, unit, qty, idr in [("deepseek", "m", None, None, 30), ("seedream", "fake-image", "image", 2, 1140),
+                                       ("seedance", "fake-video", "video_token", 216000, 10246)]:
+        db.execute("INSERT INTO usage_events (service, model, unit, quantity, input_tokens, output_tokens, cost_usd, "
+                   "fx_rate, fx_markup, cost_idr) VALUES (%s,%s,%s,%s,%s,%s,0.01,18420,0.03,%s)",
+                   (svc, model, unit, qty, 100 if unit is None else None, 50 if unit is None else None, idr))
+    db.execute("INSERT INTO media_jobs (kind, provider, model, status, prompt_hash, params_json, cost_idr) "
+               "VALUES ('video','fake','fake-video','SUCCEEDED','h','{\"seconds\": 10}', 10246)")
+    u = env["api"].get("/v1/usage", headers=hdr(env, "viewer")).json()
+    k = {x["kind"]: x for x in u["by_kind"]}
+    assert k["llm"]["cost_idr"] == 30 and k["llm"]["input_tokens"] == 100 and k["llm"]["output_tokens"] == 50
+    assert k["image"]["cost_idr"] == 1140 and k["image"]["images"] == 2
+    assert k["video"]["cost_idr"] == 10246 and k["video"]["video_seconds"] == 10
+    assert {d["kind"] for d in u["daily"]} == {"llm", "image", "video"}
+    assert u["media_jobs"][0]["kind"] == "video" and u["media_jobs"][0]["seconds"] == 10
+    assert env["api"].get("/v1/usage").status_code == 401

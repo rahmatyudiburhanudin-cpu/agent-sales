@@ -9,7 +9,7 @@ def test_seed_runs_twice_and_configures_costs(db):
     db.execute(sql)
     db.execute(sql)  # idempotent
     scopes = {r[0] for r in db.execute("SELECT scope FROM budgets").fetchall()}
-    assert scopes == {"total", "deepseek", "claude", "lead_cap"}
+    assert scopes == {"total", "deepseek", "claude", "image", "video", "lead_cap"}
     agents = dict(db.execute("SELECT role, provider FROM agents").fetchall())
     assert agents == {"analis": "deepseek", "penulis": "deepseek", "qa": "deepseek", "pembaca_foto": "deepseek",
                       "lead_classifier": "claude", "lead_responder": "claude", "lead_verifier": "claude",

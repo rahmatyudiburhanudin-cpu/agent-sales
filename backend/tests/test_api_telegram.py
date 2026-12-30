@@ -296,3 +296,26 @@ def test_callback_data_fits_telegram_limit():
     longest = f"lim_p|lead_cap|{max(PRESETS)}"
     assert len(longest.encode()) <= 64
     assert all(len(c) <= 32 and len(d) <= 256 for c, d in COMMANDS)
+
+
+def test_format_cost_shows_text_image_video_separately():
+    s = {"period": "2026-12", "budgets": [{"scope": "image", "limit_idr": 200000, "spent_idr": 1140, "reserved_idr": 0},
+                                          {"scope": "video", "limit_idr": 1000000, "spent_idr": 10246, "reserved_idr": 0}],
+         "today_by_service": [], "month_by_service": [], "month_by_agent": [], "fx": None, "balances": [],
+         "month_by_kind": [
+             {"kind": "llm", "calls": 3, "cost_idr": 30, "input_tokens": 1000, "output_tokens": 500, "images": 0,
+              "video_seconds": 0},
+             {"kind": "image", "calls": 2, "cost_idr": 1140, "input_tokens": 0, "output_tokens": 0, "images": 2,
+              "video_seconds": 0},
+             {"kind": "video", "calls": 1, "cost_idr": 10246, "input_tokens": 0, "output_tokens": 0, "images": 0,
+              "video_seconds": 10}]}
+    text = format_cost(s)
+    assert "Gambar: Rp1.140 / Rp200.000" in text and "Video: Rp10.246 / Rp1.000.000" in text
+    assert "Teks (LLM): Rp30 · 3x · 1.500 token" in text
+    assert "Gambar: Rp1.140 · 2x · 2 gambar" in text and "Video: Rp10.246 · 1x · ±10 detik video" in text
+
+
+def test_setlimit_accepts_image_and_video():
+    from app.telegram_bot.formatting import parse_setlimit
+    assert parse_setlimit(["gambar", "200rb"]) == ("image", 200_000)
+    assert parse_setlimit(["video", "1jt"]) == ("video", 1_000_000)

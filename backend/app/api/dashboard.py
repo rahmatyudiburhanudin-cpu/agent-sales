@@ -252,3 +252,28 @@ def summary(_user: dict = Depends(current_user)) -> dict[str, Any]:
                  "month_total_idr": sum(g["cost_idr"] for g in cost["month_by_service"]),
                  "month_by_service": cost["month_by_service"]},
     }
+
+
+# ------------------------------------------------------------------ usage: teks / gambar / video dipisah
+@router.get("/v1/usage")
+def usage(_user: dict = Depends(current_user)) -> dict[str, Any]:
+    """Halaman Usage (MEDIA_ARCHITECTURE §8): biaya & kuantitas per jenis, budget, tren 30 hari, job media terakhir."""
+    from .cost_summary import KIND_SQL, cost_summary
+    with pooled(dsn(), autocommit=True) as conn:
+        s = cost_summary(conn)
+        daily = conn.execute(
+            f"SELECT (created_at AT TIME ZONE 'Asia/Jakarta')::date, {KIND_SQL}, coalesce(sum(cost_idr), 0) "
+            f"FROM usage_events WHERE created_at > now() - interval '30 days' AND kind = 'usage' "
+            f"GROUP BY 1, 2 ORDER BY 1").fetchall()
+        jobs = conn.execute(
+            "SELECT id, kind, provider, model, status, cost_idr, content_id, created_at, finished_at, "
+            "coalesce(params_json->>'seconds', ''), left(coalesce(error, ''), 160) "
+            "FROM media_jobs ORDER BY id DESC LIMIT 20").fetchall()
+    return {
+        "period": s["period"], "budgets": s["budgets"], "by_kind": s["month_by_kind"], "fx": s["fx"],
+        "month_by_model": s["month_by_service"],
+        "daily": [{"date": d.isoformat(), "kind": k, "cost_idr": int(c)} for d, k, c in daily],
+        "media_jobs": [{"id": r[0], "kind": r[1], "provider": r[2], "model": r[3], "status": r[4], "cost_idr": r[5],
+                        "content_id": r[6], "created_at": _iso(r[7]), "finished_at": _iso(r[8]),
+                        "seconds": int(r[9]) if r[9] else None, "error": r[10] or None} for r in jobs],
+    }

@@ -18,6 +18,7 @@ import os
 from typing import Any
 
 import anthropic
+import httpx
 import openai
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -246,3 +247,87 @@ def complete(req: CompleteRequest) -> dict[str, Any]:
     return {"text": out.text, "stop_reason": out.stop_reason, "usage": out.usage,
             "cost_usd": str(out.cost_usd), "cost_idr": row[0] if row else None,
             "usage_event_id": out.usage_event_id}
+
+
+# ------------------------------------------------------------------ Media: gambar & video (docs/MEDIA_ARCHITECTURE.md)
+class ImageRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=4000)
+    size: str = "1024x1024"
+    content_id: int | None = None
+    run_id: int | None = None
+
+
+class VideoSubmitRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=4000)
+    seconds: int = Field(ge=4, le=30)
+    ratio: str = "9:16"
+    resolution: str = "720p"
+    reference_images: list[str] = Field(default_factory=list, max_length=30)
+    content_id: int | None = None
+    run_id: int | None = None
+
+
+class VideoPollRequest(BaseModel):
+    job_id: int
+
+
+def _media_call(fn) -> dict[str, Any]:
+    """fn(conn) → hasil. Memetakan error Media adapter ke HTTP (pola sama dengan /v1/llm/complete)."""
+    from . import media
+    with pooled(dsn(), autocommit=True) as conn:
+        try:
+            out = fn(conn)
+        except media.MediaNotConfigured as e:
+            raise HTTPException(503, {"error": "MEDIA_NOT_CONFIGURED", "detail": str(e)})
+        except budget.BudgetExceeded as e:
+            _alerts(conn, blocked_scope=e.scope)
+            raise HTTPException(409, {"error": "BUDGET_EXCEEDED", "detail": str(e)})
+        except (budget.BudgetNotConfigured, PriceNotConfigured, StaleFxError) as e:
+            raise HTTPException(503, {"error": "COST_CONFIG", "detail": str(e)})
+        except media.MediaUnknown as e:   # JANGAN diulang otomatis (Seedance tanpa idempotency)
+            raise HTTPException(504, {"error": "MEDIA_UNKNOWN", "detail": str(e)})
+        except media.MediaError as e:
+            raise HTTPException(502, {"error": "PROVIDER_REJECTED", "detail": str(e)})
+        except ValueError as e:
+            raise HTTPException(422, {"error": "BAD_MEDIA_PARAMS", "detail": str(e)})
+        except LookupError as e:
+            raise HTTPException(404, {"error": "NOT_FOUND", "detail": str(e)})
+        except httpx.HTTPError as e:
+            raise HTTPException(503, {"error": "PROVIDER_UNAVAILABLE", "detail": type(e).__name__})
+        _alerts(conn, usage_event_id=out.get("usage_event_id"))
+    return out
+
+
+@app.post("/v1/media/image", dependencies=[Depends(require_token)])
+def media_image(req: ImageRequest) -> dict[str, Any]:
+    from . import media
+    try:
+        image_p, _video_p = media.providers_from_env()
+    except media.MediaNotConfigured as e:
+        raise HTTPException(503, {"error": "MEDIA_NOT_CONFIGURED", "detail": str(e)})
+    return _media_call(lambda conn: media.generate_image(
+        conn, image_p, prompt=req.prompt, size=req.size, content_id=req.content_id, run_id=req.run_id,
+        fx_markup=current_fx_markup(conn)))
+
+
+@app.post("/v1/media/video/submit", dependencies=[Depends(require_token)])
+def media_video_submit(req: VideoSubmitRequest) -> dict[str, Any]:
+    from . import media
+    try:
+        _image_p, video_p = media.providers_from_env()
+    except media.MediaNotConfigured as e:
+        raise HTTPException(503, {"error": "MEDIA_NOT_CONFIGURED", "detail": str(e)})
+    return _media_call(lambda conn: media.submit_video(
+        conn, video_p, prompt=req.prompt, seconds=req.seconds, ratio=req.ratio, resolution=req.resolution,
+        reference_images=req.reference_images, content_id=req.content_id, run_id=req.run_id,
+        fx_markup=current_fx_markup(conn)))
+
+
+@app.post("/v1/media/video/poll", dependencies=[Depends(require_token)])
+def media_video_poll(req: VideoPollRequest) -> dict[str, Any]:
+    from . import media
+    try:
+        _image_p, video_p = media.providers_from_env()
+    except media.MediaNotConfigured as e:
+        raise HTTPException(503, {"error": "MEDIA_NOT_CONFIGURED", "detail": str(e)})
+    return _media_call(lambda conn: media.poll_video(conn, video_p, req.job_id))

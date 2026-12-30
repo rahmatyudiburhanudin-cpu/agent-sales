@@ -8,6 +8,7 @@ const ITEMS = [
   { href: "/approvals", label: "Approvals", icon: "✓", badge: true },
   { href: "/leads", label: "Leads", icon: "☺" },
   { href: "/content", label: "Content", icon: "▤" },
+  { href: "/usage", label: "Usage & biaya", icon: "▥" },
   { href: "/users", label: "Users", icon: "⚙", adminOnly: true },
 ];
 

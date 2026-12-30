@@ -29,6 +29,28 @@ def _balances(conn: psycopg.Connection) -> list[dict[str, Any]]:
     return [{"service": sv, "balance_usd": str(round(b, 2))} for sv, b in rows]
 
 
+# jenis pemakaian untuk laporan: teks (LLM), gambar, video — dipisah sesuai permintaan (MEDIA_ARCHITECTURE §8)
+KIND_SQL = "CASE service WHEN 'seedream' THEN 'image' WHEN 'seedance' THEN 'video' ELSE 'llm' END"
+VIDEO_TOKENS_PER_SECOND = 21_600   # 720p 9:16 (perkiraan detik dari video_token)
+
+
+def usage_by_kind(conn: psycopg.Connection, since: str = _MONTH) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        f"SELECT {KIND_SQL}, count(*), coalesce(sum(cost_idr), 0), coalesce(sum(cost_usd), 0), "
+        f"coalesce(sum(input_tokens), 0), coalesce(sum(output_tokens), 0), "
+        f"coalesce(sum(quantity) FILTER (WHERE unit = 'image'), 0), "
+        f"coalesce(sum(quantity) FILTER (WHERE unit = 'video_token'), 0) "
+        f"FROM usage_events WHERE created_at >= {since} AND kind = 'usage' GROUP BY 1").fetchall()
+    by = {r[0]: r for r in rows}
+    out = []
+    for k in ("llm", "image", "video"):
+        _k, calls, idr, usd, tin, tout, imgs, vtok = by.get(k, (k, 0, 0, 0, 0, 0, 0, 0))
+        out.append({"kind": k, "calls": calls, "cost_idr": int(idr), "cost_usd": str(usd),
+                    "input_tokens": int(tin), "output_tokens": int(tout), "images": int(imgs),
+                    "video_tokens": int(vtok), "video_seconds": int(vtok) // VIDEO_TOKENS_PER_SECOND})
+    return out
+
+
 def cost_summary(conn: psycopg.Connection) -> dict[str, Any]:
     period = period_of()
     budgets = [
@@ -44,6 +66,7 @@ def cost_summary(conn: psycopg.Connection) -> dict[str, Any]:
         "today_by_service": _group(conn, "service", _TODAY),
         "month_by_service": _group(conn, "service", _MONTH),
         "month_by_agent": _group(conn, "agent", _MONTH),
+        "month_by_kind": usage_by_kind(conn),
         "fx": {"date": fx[0].isoformat(), "usd_idr": str(fx[1])} if fx else None,
         "balances": _balances(conn),
     }

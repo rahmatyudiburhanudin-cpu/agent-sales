@@ -21,7 +21,9 @@ import psycopg
 from .money import DEFAULT_FX_MARKUP, period_of, usd_to_idr
 
 THRESHOLD_PCT = {"P1": 100, "P2": 80}
-SERVICES = {"claude", "deepseek", "seedance"}
+SERVICES = {"claude", "deepseek", "seedance", "seedream"}
+# service ledger → scope budget (gambar & video punya budget sendiri, docs/MEDIA_ARCHITECTURE.md)
+SCOPE_OF = {"claude": "claude", "deepseek": "deepseek", "seedream": "image", "seedance": "video"}
 
 
 class BudgetError(RuntimeError):
@@ -79,7 +81,7 @@ def reserve(conn: psycopg.Connection, *, service: str, model: str, priority: str
         raise ValueError(f"prioritas tidak dikenal: {priority}")
 
     period = period_of(now)
-    scopes = ["total", service] + (["lead_cap"] if priority == "P0" else [])
+    scopes = ["total", SCOPE_OF[service]] + (["lead_cap"] if priority == "P0" else [])
     est_idr = usd_to_idr(est_cost_usd, fx_rate, fx_markup)
 
     with conn.transaction():

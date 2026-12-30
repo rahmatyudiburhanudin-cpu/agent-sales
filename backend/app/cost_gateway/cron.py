@@ -46,7 +46,8 @@ def claim(conn: psycopg.Connection, job: str, run_key: str) -> bool:
 def sweep_expired(conn: psycopg.Connection) -> int:
     ids = [r[0] for r in conn.execute(
         "SELECT id FROM budget_reservations WHERE status = 'active' AND expires_at < now() "
-        "AND provider_job_id IS NULL AND service IN ('claude', 'deepseek') ORDER BY id").fetchall()]
+        "AND provider_job_id IS NULL AND service IN ('claude', 'deepseek', 'seedream', 'seedance') "
+        "ORDER BY id").fetchall()]   # media tanpa id task (crash sebelum tersimpan) → estimasi, tidak gratis
     n = 0
     for rid in ids:
         est = conn.execute("SELECT est_cost_usd FROM budget_reservations WHERE id = %s", (rid,)).fetchone()[0]

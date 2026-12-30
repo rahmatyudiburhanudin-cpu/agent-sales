@@ -24,12 +24,23 @@ INSERT INTO price_rates (service, model, unit, unit_basis, price_usd, effective_
   ('claude',   'claude-sonnet-5-5',        'cache_write',  'per_1m', 2.50,  now())
 ON CONFLICT (service, model, unit, variant, effective_from) DO NOTHING;
 
--- 3) Budget bulan berjalan (WIB). Contoh staging: total Rp 500 rb, deepseek Rp 300 rb, claude Rp 300 rb, lead_cap Rp 100 rb
+-- 3) Budget bulan berjalan (WIB). Staging: total Rp 1,8 jt (teks 600 rb + gambar 200 rb + video 1 jt),
+--    deepseek Rp 300 rb, claude Rp 300 rb, image Rp 200 rb, video Rp 1 jt (keputusan user 2026-12-30), lead_cap Rp 100 rb
 INSERT INTO budgets (scope, lock_rank, period, limit_idr)
 SELECT scope, rank, to_char(now() AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM'), lim
-FROM (VALUES ('total', 1, 500000), ('deepseek', 2, 300000), ('claude', 2, 300000), ('lead_cap', 3, 100000))
+FROM (VALUES ('total', 1, 1800000), ('deepseek', 2, 300000), ('claude', 2, 300000), ('image', 2, 200000),
+             ('video', 2, 1000000), ('lead_cap', 3, 100000))
      AS v(scope, rank, lim)
 ON CONFLICT (scope, period) DO NOTHING;
+
+-- 3b) Tarif gambar & video. SEMENTARA sampai spike dengan token asli (M4) → ganti via admin_cli price.
+--     fake-* = provider palsu (MEDIA_PROVIDER=fake) dengan tarif sama agar biaya di dashboard realistis.
+INSERT INTO price_rates (service, model, unit, unit_basis, price_usd, effective_from) VALUES
+  ('seedream', 'seedream-4-0-250828',        'image',       'per_unit', 0.03, '2026-12-30T00:00:00+07'),
+  ('seedream', 'fake-image',                 'image',       'per_unit', 0.03, '2026-12-30T00:00:00+07'),
+  ('seedance', 'doubao-seedance-2-5-260628', 'video_token', 'per_1m',   2.50, '2026-12-30T00:00:00+07'),
+  ('seedance', 'fake-video',                 'video_token', 'per_1m',   2.50, '2026-12-30T00:00:00+07')
+ON CONFLICT (service, model, unit, variant, effective_from) DO NOTHING;
 
 -- 4) Agent untuk testing.
 --    'penulis' (konten, P1) memakai kenari/deepseek. 'lead_classifier' (P0) WAJIB claude (dijaga constraint DB).

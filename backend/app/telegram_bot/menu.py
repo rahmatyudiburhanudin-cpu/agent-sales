@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 Rows = list[list[tuple[str, str]]]
 
-LIMIT_SCOPES = ["total", "claude", "deepseek", "lead_cap"]
+LIMIT_SCOPES = ["total", "claude", "deepseek", "image", "video", "lead_cap"]
 PRESETS = [100_000, 300_000, 500_000, 1_000_000, 2_000_000, 5_000_000]
 
 COMMANDS = [  # untuk tombol "Menu" bawaan Telegram (set_my_commands)
@@ -96,10 +96,11 @@ BACK: Rows = [[("⬅️ Kembali ke menu", "menu|home")]]
 
 
 def scope_picker() -> tuple[str, Rows]:
-    rows: Rows = [[(SCOPE_LABEL[s], f"lim_s|{s}") for s in LIMIT_SCOPES[:2]],
-                  [(SCOPE_LABEL[s], f"lim_s|{s}") for s in LIMIT_SCOPES[2:]]]
+    rows: Rows = [[(SCOPE_LABEL[s], f"lim_s|{s}") for s in LIMIT_SCOPES[i:i + 2]]
+                  for i in range(0, len(LIMIT_SCOPES), 2)]
     return ("⚙️ Ubah limit budget\nPilih scope yang mau diubah:\n\n"
-            "• Total — batas semua pemakaian AI\n• Claude / DeepSeek — batas per penyedia\n"
+            "• Total — batas semua pemakaian AI\n• Claude / DeepSeek — batas per penyedia teks\n"
+            "• Gambar / Video — batas generate gambar & video\n"
             "• Lead (P0) — jatah balasan calon customer"), rows + BACK
 
 

@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-28 · Fase berjalan: **Fase 3 (Dashboard minimal)** · Tes: **352 lolos** (10 `ara_common` + 342 backend; tes live opsional di-skip)
+> Terakhir diperbarui: 2026-12-28 · Fase berjalan: **Fase 3 (Dashboard minimal)** · Tes: **367 lolos** (10 `ara_common` + 357 backend; tes live opsional di-skip)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -152,6 +152,13 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] **Kelola user dari dashboard (khusus admin)** (permintaan user 2026-12-28): `app/api/admin_users.py` `GET|POST /v1/admin/users`, `PATCH /v1/admin/users/{id}` (role, aktif, nama, Telegram ID), `POST …/reset-password`. Password acak ditampilkan SEKALI. Pengaman: admin tidak bisa menurunkan/menonaktifkan diri sendiri, minimal satu admin aktif (advisory lock), user sistem (Autopilot) tersembunyi & tidak bisa diubah, Telegram ID/email unik, nonaktif & reset password mencabut semua sesi, perubahan role langsung berlaku. Audit `user_add`/`user_update`/`user_reset_password` (actor = admin web). Web: halaman `/users` + menu (hanya admin; role lain 404). Tes `test_admin_users.py` (10)
 - [x] **Ganti password sendiri** (2026-12-28): `POST /v1/auth/change-password` (password lama wajib benar, salah dihitung ke pembatas 5x/15 menit, baru min. 10 karakter, tidak sama dengan email/password lama) → semua sesi lama dicabut + sesi baru untuk perangkat ini; audit `password_changed`/`password_change_failed`. Web: halaman `/account` (klik nama di sidebar), server action memasang cookie token baru. Tes +3
 - [ ] Uji keamanan (route publik, GRANT/trigger, ACL Redis, REVOKE ledger), backup, runbook
+
+## Fase 5 — Gambar & Video (docs/MEDIA_ARCHITECTURE.md, disetujui user 2026-12-30)
+- [x] **M1 — fondasi** (tanpa token): migrasi **0015** (budget scope `image`/`video`, service tarif `seedream`, `briefs.media_kind`, tabel `media_jobs`); Media adapter cost-gateway `app/cost_gateway/media.py` + `POST /v1/media/image`, `/v1/media/video/submit`, `/v1/media/video/poll` (reserve → panggil → settle; video async, `provider_job_id` disimpan segera, timeout submit → `UNKNOWN` tanpa POST ulang, sweeper menutup dengan estimasi); provider **palsu** (`MEDIA_PROVIDER=fake`: PNG/MP4 deterministik bertanda `ara-fake-media`) + klien **Seedream/Seedance** (`MEDIA_PROVIDER=byteplus`, key `byteplus_api_key`) dites dengan MockTransport; biaya **teks/gambar/video terpisah** di `/cost` Telegram (`/setlimit gambar|video`), `GET /v1/usage` + halaman web **Usage & biaya** (kartu per jenis, stacked bar harian dengan tabel, budget, per model, riwayat job). Seed: budget image Rp200rb, video Rp1jt, total Rp1,8jt; tarif Seedream/Seedance SEMENTARA. Tes +16
+- [ ] **M2** — pipeline gambar + `/gambar` + pratinjau Telegram/web
+- [ ] **M3** — pipeline video: `/video`, approval naskah, submit/poll, compose FFmpeg, pratinjau, publish Reels
+- [ ] **M4** — spike live Seedream & Seedance (butuh token)
+- [ ] **M5** — AUDIO_CHECK (Whisper) + subtitle
 
 ## Fase 5–6 — [Nanti]
 - [ ] Video Reels (spike Seedance dulu) — §4.3

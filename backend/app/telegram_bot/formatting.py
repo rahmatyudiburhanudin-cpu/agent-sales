@@ -4,7 +4,8 @@ from __future__ import annotations
 from typing import Any
 
 SCOPE_LABEL = {"total": "Total", "claude": "Claude", "deepseek": "DeepSeek", "seedance": "Seedance",
-               "lead_cap": "Lead (P0)"}
+               "image": "Gambar", "video": "Video", "lead_cap": "Lead (P0)"}
+KIND_LABEL = {"llm": "Teks (LLM)", "image": "Gambar", "video": "Video"}
 
 
 def rupiah(n: int) -> str:
@@ -38,6 +39,13 @@ def format_cost(s: dict[str, Any]) -> str:
         for r in rows:
             lines.append(f"  {r['key']}: {rupiah(r['cost_idr'])} · {r['calls']}x · ${r['cost_usd']}")
 
+    if s.get("month_by_kind"):
+        lines.extend(["", "Bulan ini per jenis:"])
+        for k in s["month_by_kind"]:
+            extra = {"llm": f"{k['input_tokens'] + k['output_tokens']:,} token".replace(",", "."),
+                     "image": f"{k['images']} gambar",
+                     "video": f"±{k['video_seconds']} detik video"}.get(k["kind"], "")
+            lines.append(f"  {KIND_LABEL.get(k['kind'], k['kind'])}: {rupiah(k['cost_idr'])} · {k['calls']}x · {extra}")
     section("Hari ini per layanan:", s["today_by_service"])
     section("Bulan ini per layanan:", s["month_by_service"])
     section("Bulan ini per agent:", s["month_by_agent"])
@@ -50,9 +58,10 @@ def format_cost(s: dict[str, Any]) -> str:
 
 
 SCOPE_ALIAS = {"total": "total", "claude": "claude", "deepseek": "deepseek", "kenari": "deepseek",
-               "lead": "lead_cap", "lead_cap": "lead_cap", "p0": "lead_cap"}
+               "lead": "lead_cap", "lead_cap": "lead_cap", "p0": "lead_cap",
+               "gambar": "image", "image": "image", "video": "video"}
 SETLIMIT_HELP = ("Format: /setlimit <scope> <nominal>\n"
-                 "scope: total, claude, deepseek, lead\n"
+                 "scope: total, claude, deepseek, gambar, video, lead\n"
                  "nominal: 500000, 500.000, 500rb, 500k, 1jt, 1,5jt\n"
                  "Contoh: /setlimit total 500rb")
 

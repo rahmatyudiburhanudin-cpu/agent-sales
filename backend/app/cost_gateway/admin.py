@@ -13,7 +13,7 @@ import psycopg
 
 from .money import period_of
 
-LOCK_RANK = {"total": 1, "claude": 2, "deepseek": 2, "seedance": 2, "lead_cap": 3}
+LOCK_RANK = {"total": 1, "claude": 2, "deepseek": 2, "seedance": 2, "image": 2, "video": 2, "lead_cap": 3}
 MAX_LIMIT_IDR = 100_000_000  # pengaman salah ketik (Rp100 juta per scope per bulan)
 
 
