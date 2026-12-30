@@ -88,10 +88,10 @@ class ApiClient:
             "telegram_user_id": telegram_user_id, "service": service, "amount_usd": str(amount_usd), "note": note})
 
     async def brief(self, telegram_user_id: int, text: str, images_b64: list[str] | None = None,
-                    read_images: bool = False) -> dict:
+                    read_images: bool = False, media_kind: str = "none") -> dict:
         return await self._post("/internal/telegram/brief", {
             "telegram_user_id": telegram_user_id, "text": text, "images_b64": images_b64 or [],
-            "read_images": read_images})
+            "read_images": read_images, "media_kind": media_kind})
 
     async def approval_images(self, telegram_user_id: int, approval_id: int) -> list[bytes]:
         import base64
@@ -220,6 +220,16 @@ def _markup(rows) -> InlineKeyboardMarkup | None:
 
 BRIEF_HELP = ("Format: /brief <isi brief>\n"
               "Contoh: /brief Promosi jasa website untuk UMKM, tekankan konsultasi gratis dan garansi 3 bulan")
+GAMBAR_HELP = ("Format: /gambar <isi brief>  (alias /image)\n"
+               "AI menulis caption DAN membuat gambarnya (tanpa perlu kirim foto).\n"
+               "Contoh: /gambar Promosi aplikasi kasir untuk UMKM kuliner, suasana warung modern")
+BRIEF_HELP_BY_KIND = {"none": BRIEF_HELP, "image": GAMBAR_HELP}
+BRIEF_ACCEPTED = {
+    "none": ("📥 Brief #{id} diterima. AI (Analis → Penulis → QA) sedang menyusun konten; "
+             "draf akan muncul di sini untuk disetujui (±1–3 menit)."),
+    "image": ("🎨 Brief #{id} diterima. AI menyusun caption lalu MEMBUAT GAMBAR; draf + pratinjau gambar akan "
+              "muncul di sini untuk disetujui (±1–3 menit). Biaya gambar masuk budget Gambar (/cost)."),
+}
 
 
 def consumer_name() -> str:
@@ -327,17 +337,16 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
         # pesan diganti → tombol lama hilang (konfirmasi tidak bisa ditekan dua kali)
         await q.edit_message_text(text, reply_markup=_markup(rows))
 
-    async def brief(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def _brief(update: Update, context: ContextTypes.DEFAULT_TYPE, media_kind: str) -> None:
         if update.effective_user is None or update.effective_message is None:
             return
         text = " ".join(context.args or []).strip()
         if len(text) < 10:
-            await update.effective_message.reply_text(BRIEF_HELP)
+            await update.effective_message.reply_text(BRIEF_HELP_BY_KIND[media_kind])
             return
         try:
-            r = await api.brief(update.effective_user.id, text)
-            reply = (f"📥 Brief #{r['brief_id']} diterima. AI (Analis → Penulis → QA) sedang menyusun konten; "
-                     "draf akan muncul di sini untuk disetujui (±1–3 menit).")
+            r = await api.brief(update.effective_user.id, text, media_kind=media_kind)
+            reply = BRIEF_ACCEPTED[media_kind].format(id=r["brief_id"])
         except ApiError as e:
             reply = (not_registered(update.effective_user.id) if e.error == "NOT_REGISTERED" else
                      "⛔ Hanya approver/admin yang boleh mengirim brief." if e.status == 403 else
@@ -345,6 +354,12 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
         except httpx.HTTPError:
             reply = "⚠️ Server tidak bisa dihubungi, brief BELUM tersimpan."
         await update.effective_message.reply_text(reply)
+
+    async def brief(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await _brief(update, context, "none")
+
+    async def gambar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await _brief(update, context, "image")
 
     async def approval_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         from .approval import handle_callback as approval_callback
@@ -451,6 +466,7 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
     application.add_handler(CommandHandler("adjust", admin_cmd(adjust_cmd), filters=private))
     application.add_handler(CommandHandler("topup", admin_cmd(topup_cmd), filters=private))
     application.add_handler(CommandHandler("brief", brief, filters=private))
+    application.add_handler(CommandHandler(["gambar", "image"], gambar, filters=private))
     application.add_handler(CommandHandler("batal", cancel, filters=private))
     application.add_handler(CommandHandler("hapus", hapus, filters=private))
     application.add_handler(CallbackQueryHandler(content_button, pattern=r"^cnt\|"))

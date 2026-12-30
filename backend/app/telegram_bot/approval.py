@@ -36,6 +36,7 @@ RISK_LABEL = {
     "mode_tes": "🧪 MODE TES: draf dibuat model koma (bukan Claude). Hanya untuk akun tim — jangan untuk customer asli.",
     "foto_nama_terlihat": "⚠️ Foto memperlihatkan NAMA ORANG — blur/crop sebelum diposting (caption sudah disamarkan).",
     "foto_data_internal": "⚠️ Foto memperlihatkan DATA INTERNAL (angka bisnis/staf) — blur/crop atau pakai data demo.",
+    "gambar_ai": "🎨 Gambar dibuat AI — periksa teks/logo/wajah yang aneh sebelum menyetujui; label AI dipasang di Instagram.",
 }
 STATUS_LABEL = {"APPROVED": "✅ Disetujui", "REJECTED": "❌ Ditolak", "REVISION": "✏️ Diminta revisi",
                 "STALE": "⚠️ Kedaluwarsa (knowledge berubah)", "SUPERSEDED": "↪️ Digantikan versi baru",

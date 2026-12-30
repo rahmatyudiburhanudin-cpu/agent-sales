@@ -342,3 +342,13 @@ def test_private_reply_sends_dm_to_commenter_once(env):
     assert run(env, aid, g) == {"state": "SENT", "ig_message_id": "mid-1"}
     assert g.calls == [("private_reply", IG_USER, "c77", payload["text"])]
     assert run(env, aid, g)["state"] == "SENT" and len(g.calls) == 1   # tidak dikirim dua kali
+
+
+def test_fake_media_never_published(env):
+    aid = make_approval(env)
+    key = env["db"].execute("SELECT payload_json->'asset_keys'->>0 FROM approvals WHERE id=%s", (aid,)).fetchone()[0]
+    env["db"].execute("INSERT INTO media_jobs (kind, provider, model, status, prompt_hash, result_keys) "
+                      "VALUES ('image','fake','fake-image','SUCCEEDED','h',%s)", ([key],))
+    g = FakeGraph()
+    out = run(env, aid, g)
+    assert out == {"state": "FAILED", "error": "FAKE_ASSET"} and g.calls == []

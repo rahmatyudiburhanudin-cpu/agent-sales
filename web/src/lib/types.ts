@@ -79,6 +79,8 @@ export type ContentItem = {
   ig_media_id: string | null;
   created_at: string;
   brief_id: number | null;
+  asset_keys: string[];
+  media_kind: "none" | "image" | "video";
 };
 
 export type Assignable = { id: number; name: string; role: string };

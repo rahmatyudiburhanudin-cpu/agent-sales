@@ -195,6 +195,7 @@ class BriefBody(BaseModel):
     # foto lampiran (base64). Key storage dihitung api dari isi file — bot tidak bisa menentukan key sendiri.
     images_b64: list[str] = Field(default_factory=list, max_length=10)
     read_images: bool = False   # /briefbaca: AI membaca isi foto sebelum menulis caption
+    media_kind: str = Field(default="none", pattern="^(none|image|video)$")  # /gambar, /video
 
 
 @app.post("/internal/telegram/brief", dependencies=[Depends(require_service_token)])
@@ -217,10 +218,12 @@ def telegram_brief(body: BriefBody) -> dict[str, Any]:
             if key not in keys:
                 keys.append(key)
     with pooled(dsn(), autocommit=True) as conn:
-        bid = conn.execute("INSERT INTO briefs (brand_id, goal, image_keys, read_images, source, created_by) "
-                           "VALUES (%s, %s, %s, %s, 'telegram', %s) RETURNING id",
-                           (brand[0], body.text.strip(), keys, bool(body.read_images and keys), user["id"])).fetchone()[0]
-    return {"brief_id": bid, "images": len(keys), "read_images": bool(body.read_images and keys)}
+        bid = conn.execute("INSERT INTO briefs (brand_id, goal, image_keys, read_images, source, created_by, media_kind) "
+                           "VALUES (%s, %s, %s, %s, 'telegram', %s, %s) RETURNING id",
+                           (brand[0], body.text.strip(), keys, bool(body.read_images and keys), user["id"],
+                            body.media_kind)).fetchone()[0]
+    return {"brief_id": bid, "images": len(keys), "read_images": bool(body.read_images and keys),
+            "media_kind": body.media_kind}
 
 
 @app.get("/internal/telegram/approval/{approval_id}/images", dependencies=[Depends(require_service_token)])

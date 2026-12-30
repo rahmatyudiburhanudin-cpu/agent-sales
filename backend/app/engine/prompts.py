@@ -1,7 +1,7 @@
 """Prompt agent konten (Analis → Penulis → QA). Ubah teks = naikkan PROMPT_VERSION (dicatat di run_steps)."""
 from __future__ import annotations
 
-PROMPT_VERSION = "content-v4"
+PROMPT_VERSION = "content-v5"
 
 _BASE = """Kamu bagian dari tim konten Instagram {brand}.
 Gaya brand: {voice}
@@ -56,3 +56,21 @@ Isi "data_internal_terlihat": true bila foto memperlihatkan angka bisnis interna
 gaji) atau nama orang — gambar itu perlu di-blur/crop sebelum diposting.
 {{"foto": [{{"isi": "...", "fitur_terlihat": "...", "cocok_untuk": "..."}}], "ringkasan": "...", "nama_terlihat": ["..."],
   "data_internal_terlihat": false, "sensitif": false, "alasan_sensitif": ""}}"""
+
+
+# ------------------------------------------------------------------ konten bergambar AI (/gambar) — MEDIA_ARCHITECTURE §5
+PENULIS_GAMBAR = """
+
+KONTEN INI MEMAKAI GAMBAR YANG DIBUAT AI. Selain caption, tulis "image_prompt" (bahasa Inggris, 40–120 kata) untuk
+generator gambar: satu adegan visual yang mendukung pesan utama, gaya foto/ilustrasi profesional, rasio portrait 4:5.
+Aturan image_prompt:
+- JANGAN ada teks, huruf, angka, harga, atau logo di dalam gambar (generator sering salah eja) — pesan ada di caption.
+- JANGAN wajah tokoh nyata/selebriti/orang yang bisa dikenali; boleh orang generik (mis. "an Indonesian office worker").
+- JANGAN logo atau merek pihak lain; JANGAN layar aplikasi yang berisi data/angka spesifik.
+- Warna netral profesional; boleh nuansa teknologi, kantor, UMKM Indonesia sesuai brief.
+Format JSON: {{"caption": "...", "hashtags": ["#..."], "image_prompt": "..."}}"""
+
+QA_GAMBAR = """
+
+Periksa juga IMAGE PROMPT (instruksi generator gambar): tolak bila meminta teks/angka/harga/logo di dalam gambar,
+wajah tokoh nyata/selebriti, logo/merek pihak lain, konten tidak pantas, atau tidak sesuai pesan caption."""

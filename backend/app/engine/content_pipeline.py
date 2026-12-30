@@ -7,6 +7,7 @@ dengan resume_run(). Approval & aksi keluar tetap wajib manusia (api_role).
 """
 from __future__ import annotations
 
+import base64
 import json
 import time
 from dataclasses import dataclass
@@ -105,12 +106,12 @@ def start_run(conn: psycopg.Connection, brief_id: int, *, fmt: str = "feed") -> 
     return rid, cid
 
 
-def _brief_text(conn: psycopg.Connection, brief_id: int) -> tuple[int, str, list[str], bool]:
-    brand_id, goal, audience, notes, images, read_images = conn.execute(
-        "SELECT brand_id, goal, audience, notes, image_keys, read_images FROM briefs WHERE id = %s",
+def _brief_text(conn: psycopg.Connection, brief_id: int) -> tuple[int, str, list[str], bool, str]:
+    brand_id, goal, audience, notes, images, read_images, media_kind = conn.execute(
+        "SELECT brand_id, goal, audience, notes, image_keys, read_images, media_kind FROM briefs WHERE id = %s",
         (brief_id,)).fetchone()
     text = f"Tujuan: {goal}\nAudiens: {audience or '-'}\nCatatan: {notes or '-'}\nJumlah foto lampiran: {len(images)}"
-    return brand_id, text, list(images), bool(read_images)
+    return brand_id, text, list(images), bool(read_images), media_kind
 
 
 def resume_run(ctx: Ctx, run_id: int) -> str:
@@ -120,10 +121,14 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
         "SELECT status, ref_id, blocked_step FROM pipeline_runs WHERE id = %s AND kind = 'content'",
         (run_id,)).fetchone()
     brief_id, fmt = conn.execute("SELECT brief_id, format FROM content_items WHERE id = %s", (cid,)).fetchone()
-    brand_id, brief, images, read_images = _brief_text(conn, brief_id)
+    brand_id, brief, images, read_images, media_kind = _brief_text(conn, brief_id)
+    ai_image = media_kind == "image"
     name, voice, banned = _brand(conn, brand_id)
+    templates = (("analis", prompts.ANALIS),
+                 ("penulis", prompts.PENULIS + (prompts.PENULIS_GAMBAR if ai_image else "")),
+                 ("qa", prompts.QA + (prompts.QA_GAMBAR if ai_image else "")))
     sys_ = {k: prompts.system(t, brand=name, voice=voice, banned=banned, knowledge=ctx.knowledge)
-            for k, t in (("analis", prompts.ANALIS), ("penulis", prompts.PENULIS), ("qa", prompts.QA))}
+            for k, t in templates}
     step = blocked_step if status == "BLOCKED_BUDGET" else status
     if step in ("AWAITING_APPROVAL", "FAILED", "PUBLISHED", "REJECTED"):
         return step
@@ -166,6 +171,12 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
         else:
             names_seen, photo_flags = [], []
 
+        if step == "IMAGE_GENERATING":   # lanjutan (mis. setelah BLOCKED_BUDGET): teks sudah lolos QA
+            draft = prev("penulis") or {}
+            caption = str(draft.get("caption", "")).strip()
+            tags = [str(h).strip() for h in draft.get("hashtags", []) if str(h).strip().startswith("#")][:30]
+            return _generate_image(ctx, run_id, cid, fmt, caption, tags, draft, photo_flags)
+
         analysis = prev("analis")
         if analysis is None or step in ("BRIEF", "ANALYZING", "READING_IMAGES"):
             _set_status(conn, run_id, cid, "ANALYZING", blocked_step=None)
@@ -199,11 +210,18 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
             caption = str(draft.get("caption", "")).strip()
             tags = [str(h).strip() for h in draft.get("hashtags", []) if str(h).strip().startswith("#")][:30]
             local = _local_checks(caption, tags, banned) + _privacy_checks(caption, names_seen)
+            image_prompt = str(draft.get("image_prompt", "")).strip() if ai_image else ""
+            if ai_image and len(image_prompt) < 20:
+                local.append("image_prompt kosong/terlalu pendek: tulis deskripsi visual 40–120 kata")
             _set_status(conn, run_id, cid, "TEXT_QA", blocked_step=None)
-            verdict = _step(ctx, run_id, cid, "qa", sys_["qa"],
-                            f"BRIEF:\n{brief}\n\nCAPTION:\n{caption}\n\nHASHTAG: {' '.join(tags)}")
+            qa_user = f"BRIEF:\n{brief}\n\nCAPTION:\n{caption}\n\nHASHTAG: {' '.join(tags)}"
+            if ai_image:
+                qa_user += f"\n\nIMAGE PROMPT:\n{image_prompt}"
+            verdict = _step(ctx, run_id, cid, "qa", sys_["qa"], qa_user)
             issues = [str(i) for i in verdict.get("issues", [])] + local
             if verdict.get("pass") is True and not local:
+                if ai_image:
+                    return _generate_image(ctx, run_id, cid, fmt, caption, tags, draft, photo_flags)
                 return _await_approval(ctx, run_id, cid, fmt, caption, tags, images, photo_flags)
             draft = None
             if rewrites > MAX_REWRITES:
@@ -264,6 +282,42 @@ def _local_checks(caption: str, tags: list[str], banned: list[str]) -> list[str]
     low = caption.lower()
     issues += [f"mengandung klaim terlarang: {b}" for b in banned if b and b.lower() in low]
     return issues
+
+
+IMAGE_SIZE = "1080x1350"   # feed portrait 4:5
+
+
+def _generate_image(ctx: Ctx, run_id: int, cid: int, fmt: str, caption: str, tags: list[str], draft: dict,
+                    flags: list[str]) -> str:
+    """IMAGE_GENERATING (MEDIA_ARCHITECTURE §5): gambar AI lewat cost-gateway → storage → approval.
+    Prompt yang sama dengan gambar yang sudah jadi untuk konten ini (mis. revisi caption saja) → dipakai ulang,
+    tidak bayar dua kali. Budget habis → BudgetBlocked (dilanjutkan dari langkah ini)."""
+    import hashlib
+    conn = ctx.conn
+    prompt = str(draft.get("image_prompt", "")).strip()
+    if not prompt:
+        raise LLMError("image_prompt kosong")
+    reuse = conn.execute(
+        "SELECT result_keys FROM media_jobs WHERE content_id = %s AND kind = 'image' AND status = 'SUCCEEDED' "
+        "AND prompt_hash = %s AND cardinality(result_keys) > 0 ORDER BY id DESC LIMIT 1",
+        (cid, hashlib.sha256(prompt.encode()).hexdigest())).fetchone()
+    if reuse:
+        keys = list(reuse[0])
+    else:
+        _set_status(conn, run_id, cid, "IMAGE_GENERATING", blocked_step=None)
+        try:
+            out = ctx.llm.image(prompt, size=IMAGE_SIZE, content_id=cid, run_id=run_id)
+        except LLMUnavailable:
+            time.sleep(RETRY_UNAVAILABLE_S)
+            out = ctx.llm.image(prompt, size=IMAGE_SIZE, content_id=cid, run_id=run_id)
+        if ctx.media is None:
+            from app.core.media import media_store_from_env
+            ctx.media = media_store_from_env()
+        keys = [ctx.media.put_bytes(base64.b64decode(b)) for b in out.get("images_b64") or []]
+        if not keys:
+            raise LLMError("generator gambar tidak mengembalikan gambar")
+        conn.execute("UPDATE media_jobs SET result_keys = %s WHERE id = %s", (keys, out["job_id"]))
+    return _await_approval(ctx, run_id, cid, fmt, caption, tags, keys, list(flags) + ["gambar_ai"])
 
 
 def _await_approval(ctx: Ctx, run_id: int, cid: int, fmt: str, caption: str, tags: list[str],

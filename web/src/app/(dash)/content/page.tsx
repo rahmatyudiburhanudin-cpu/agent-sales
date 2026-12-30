@@ -61,6 +61,7 @@ export default async function ContentPage({
                     <span className="font-medium text-slate-700">#{c.id}</span>
                     <span className="capitalize">{c.format}</span>
                     <span className={badge(c.status)}>{label(CONTENT_LABEL, c.status)}</span>
+                    {c.media_kind === "image" && <span className="text-violet-700">gambar AI</span>}
                     {c.images > 0 && <span>{c.images} gambar</span>}
                     {c.ig_media_id && <span className="text-emerald-700">terbit di Instagram</span>}
                     <span className="ml-auto">
@@ -77,6 +78,20 @@ export default async function ContentPage({
                     {c.caption || "(belum ada caption)"}
                   </p>
                   {c.hashtags.length > 0 && <p className="mt-2 break-words text-sm text-sky-700">{c.hashtags.join(" ")}</p>}
+                  {c.asset_keys.length > 0 && (
+                    <div className="mt-3 flex gap-2 overflow-x-auto">
+                      {c.asset_keys.map((k) => (
+                        // eslint-disable-next-line @next/next/no-img-element -- aset privat lewat proxy BFF
+                        <img
+                          key={k}
+                          src={`/api/media?key=${encodeURIComponent(k)}`}
+                          alt="Gambar konten"
+                          loading="lazy"
+                          className="h-32 w-auto shrink-0 rounded-lg bg-slate-100 object-cover ring-1 ring-slate-200"
+                        />
+                      ))}
+                    </div>
+                  )}
                   <p className="mt-2 text-xs text-slate-400">{c.caption.length} karakter</p>
                   {canAct && <ContentActions id={c.id} status={c.status} />}
                 </div>

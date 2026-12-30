@@ -167,3 +167,103 @@ def test_provider_unavailable_retried_once(brief, db, as_role, monkeypatch):
     llm = FakeLLM(analis=[LLMUnavailable("503 PROVIDER_UNAVAILABLE"), ANALYSIS], penulis=[DRAFT], qa=[OK])
     conn, ctx, rid, cid = _run(as_role, brief, llm)
     assert resume_run(ctx, rid) == "AWAITING_APPROVAL" and [c[0] for c in llm.calls][:2] == ["analis", "analis"]
+
+
+# ------------------------------------------------------------------ /gambar: gambar dibuat AI (MEDIA_ARCHITECTURE §5)
+IMG_PROMPT = ("A modern Indonesian small cafe owner using a tablet point-of-sale at a wooden counter, warm natural "
+              "light, clean professional photo style, no text, no logos")
+DRAFT_IMG = dict(DRAFT, image_prompt=IMG_PROMPT)
+
+
+class ImageLLM(FakeLLM):
+    """FakeLLM + endpoint gambar cost-gateway palsu (mencatat media_jobs seperti cost-gateway)."""
+
+    def __init__(self, db, image_results=None, **queues):
+        super().__init__(**queues)
+        self.db, self.image_calls = db, []
+        self.image_results = list(image_results or [])
+
+    def image(self, prompt, *, size, content_id=None, run_id=None):
+        import base64
+        import hashlib
+        self.image_calls.append((prompt, size, content_id))
+        if self.image_results:
+            item = self.image_results.pop(0)
+            if isinstance(item, Exception):
+                raise item
+        jid = self.db.execute(
+            "INSERT INTO media_jobs (kind, provider, model, content_id, run_id, status, prompt_hash, cost_idr) "
+            "VALUES ('image','fake','fake-image',%s,%s,'SUCCEEDED',%s,570) RETURNING id",
+            (content_id, run_id, hashlib.sha256(prompt.encode()).hexdigest())).fetchone()[0]
+        from app.cost_gateway.media import fake_png
+        return {"job_id": jid, "images_b64": [base64.b64encode(fake_png(prompt)).decode()], "cost_idr": 570}
+
+
+@pytest.fixture()
+def image_brief(seed, db):
+    return db.execute("INSERT INTO briefs (brand_id, goal, audience, source, media_kind) VALUES "
+                      "(%s,'promosi aplikasi kasir','UMKM kuliner','telegram','image') RETURNING id",
+                      (seed["brand"],)).fetchone()[0]
+
+
+def _run_img(as_role, brief_id, llm, tmp_path, pub=None):
+    from app.core.media import DirMediaStore
+    conn = as_role("app_worker")
+    rid, cid = start_run(conn, brief_id)
+    ctx = make_ctx(conn, llm, pub, knowledge="KNOWLEDGE DUMMY", hmac_key=KEY, media=DirMediaStore(tmp_path))
+    return conn, ctx, rid, cid
+
+
+def test_image_brief_generates_image_and_attaches_to_approval(image_brief, db, as_role, tmp_path):
+    llm = ImageLLM(db, analis=[ANALYSIS], penulis=[DRAFT_IMG], qa=[OK])
+    _conn, ctx, rid, cid = _run_img(as_role, image_brief, llm, tmp_path)
+    assert resume_run(ctx, rid) == "AWAITING_APPROVAL"
+    assert llm.image_calls == [(IMG_PROMPT, "1080x1350", cid)]
+    payload, flags = db.execute("SELECT payload_json, risk_flags FROM approvals").fetchone()
+    assert len(payload["asset_keys"]) == 1 and "gambar_ai" in flags
+    key = payload["asset_keys"][0]
+    assert ctx.media.get_bytes(key).startswith(b"\x89PNG")
+    assert db.execute("SELECT result_keys FROM media_jobs").fetchone()[0] == [key]
+    # penulis diminta image_prompt; QA ikut memeriksa prompt gambar
+    pen_sys = [c for c in llm.calls if c[0] == "penulis"][0]
+    qa_user = [c for c in llm.calls if c[0] == "qa"][0][1]
+    assert "IMAGE PROMPT:" in qa_user and IMG_PROMPT in qa_user
+    assert db.execute("SELECT status FROM content_items WHERE id=%s", (cid,)).fetchone()[0] == "AWAITING_APPROVAL"
+    assert pen_sys is not None
+
+
+def test_image_prompt_missing_forces_rewrite(image_brief, db, as_role, tmp_path):
+    llm = ImageLLM(db, analis=[ANALYSIS], penulis=[DRAFT, DRAFT_IMG], qa=[OK, OK])
+    _conn, ctx, rid, _cid = _run_img(as_role, image_brief, llm, tmp_path)
+    assert resume_run(ctx, rid) == "AWAITING_APPROVAL"
+    assert [c[0] for c in llm.calls].count("penulis") == 2 and len(llm.image_calls) == 1
+
+
+def test_image_budget_blocked_resumes_from_image_step(image_brief, db, as_role, tmp_path):
+    llm = ImageLLM(db, image_results=[BudgetBlocked("409 BUDGET_EXCEEDED")], analis=[ANALYSIS], penulis=[DRAFT_IMG],
+                   qa=[OK])
+    _conn, ctx, rid, cid = _run_img(as_role, image_brief, llm, tmp_path)
+    assert resume_run(ctx, rid) == "BLOCKED_BUDGET"
+    assert db.execute("SELECT blocked_step FROM pipeline_runs WHERE id=%s", (rid,)).fetchone()[0] == "IMAGE_GENERATING"
+    text_calls = len(llm.calls)
+    assert resume_run(ctx, rid) == "AWAITING_APPROVAL"       # lanjut dari langkah gambar
+    assert len(llm.calls) == text_calls and len(llm.image_calls) == 2
+
+
+def test_same_image_prompt_is_reused_not_paid_twice(image_brief, db, as_role, tmp_path):
+    from app.engine.content_pipeline import _generate_image
+    llm = ImageLLM(db, analis=[ANALYSIS], penulis=[DRAFT_IMG], qa=[OK])
+    _conn, ctx, rid, cid = _run_img(as_role, image_brief, llm, tmp_path)
+    assert resume_run(ctx, rid) == "AWAITING_APPROVAL"
+    db.execute("UPDATE approvals SET status='SUPERSEDED'")
+    assert _generate_image(ctx, rid, cid, "feed", "caption baru", [], DRAFT_IMG, []) == "AWAITING_APPROVAL"
+    assert len(llm.image_calls) == 1          # prompt sama → gambar lama dipakai ulang
+
+
+def test_image_generator_error_fails_run(image_brief, db, as_role, tmp_path):
+    llm = ImageLLM(db, image_results=[LLMError("502 PROVIDER_REJECTED: moderasi")], analis=[ANALYSIS],
+                   penulis=[DRAFT_IMG], qa=[OK])
+    pub = ListPublisher()
+    _conn, ctx, rid, _cid = _run_img(as_role, image_brief, llm, tmp_path, pub)
+    assert resume_run(ctx, rid) == "FAILED"
+    assert pub.events[-1]["kind"] == "content_failed" and "moderasi" in pub.events[-1]["reason"]

@@ -96,6 +96,9 @@ def publish_approval(conn: psycopg.Connection, approval_id: int, *, media: Any, 
     keys = list(payload.get("asset_keys") or [])
     if not keys:
         return _fail(conn, job_id, "NO_IMAGE", "feed Instagram wajib minimal 1 gambar")
+    if conn.execute("SELECT 1 FROM media_jobs WHERE provider = 'fake' AND result_keys && %s::text[] LIMIT 1",
+                    (keys,)).fetchone():   # aset dari provider palsu (uji tanpa token) tidak pernah terbit
+        return _fail(conn, job_id, "FAKE_ASSET", "gambar/video hasil provider uji (MEDIA_PROVIDER=fake)")
     if not hasattr(media, "presign_get"):
         return _fail(conn, job_id, "NO_PUBLIC_MEDIA", "storage tidak bisa membuat URL untuk diunduh Instagram")
     for k in keys:

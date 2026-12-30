@@ -319,3 +319,14 @@ def test_setlimit_accepts_image_and_video():
     from app.telegram_bot.formatting import parse_setlimit
     assert parse_setlimit(["gambar", "200rb"]) == ("image", 200_000)
     assert parse_setlimit(["video", "1jt"]) == ("video", 1_000_000)
+
+
+def test_brief_with_media_kind_image(api, db, as_role, seed):
+    _admin(as_role("app_api"))
+    r = api.post("/internal/telegram/brief", json={"telegram_user_id": TG_ADMIN, "text": "promosi kasir UMKM kuliner",
+                                                   "media_kind": "image"}, headers=_hdr())
+    assert r.status_code == 200 and r.json()["media_kind"] == "image"
+    assert db.execute("SELECT media_kind FROM briefs WHERE id=%s", (r.json()["brief_id"],)).fetchone()[0] == "image"
+    bad = api.post("/internal/telegram/brief", json={"telegram_user_id": TG_ADMIN, "text": "promosi kasir UMKM",
+                                                     "media_kind": "audio"}, headers=_hdr())
+    assert bad.status_code == 422

@@ -25,6 +25,7 @@ PRESETS = [100_000, 300_000, 500_000, 1_000_000, 2_000_000, 5_000_000]
 COMMANDS = [  # untuk tombol "Menu" bawaan Telegram (set_my_commands)
     ("menu", "Buka menu bertombol"),
     ("brief", "Minta AI membuat konten, mis. /brief promosi website UMKM"),
+    ("gambar", "Konten + gambar dibuat AI, mis. /gambar promosi aplikasi kasir"),
     ("hapus", "Batalkan posting terjadwal / hapus postingan, mis. /hapus 12"),
     ("cost", "Pemakaian & sisa budget AI bulan ini"),
     ("setlimit", "Ubah limit budget (admin), mis. /setlimit total 500rb"),
@@ -42,6 +43,10 @@ Dengan foto: kirim foto/album (maks 10) dengan CAPTION diawali:
 • /brief … — foto ditempel, caption dari brief (hemat)
 • /briefbaca … — AI membaca isi foto dulu, caption menyesuaikan foto
 Jangan kirim foto berisi data customer. Foto ikut dipratinjau saat approval.
+
+🎨 Konten + gambar AI  (/gambar, alias /image)
+Ketik /gambar diikuti isi brief: AI menulis caption DAN membuat gambarnya. Pratinjau gambar dikirim bersama draf.
+Biaya gambar masuk budget Gambar (lihat /cost).
 Tim AI bekerja berurutan: Analis (menentukan sudut konten) → Penulis (caption + hashtag) → QA (cek fakta,
 klaim terlarang, CTA; maks. 2x perbaikan). Draf lalu dikirim ke sini dengan tombol:
 • ✅ Setujui — konten masuk antrean posting (posting ke Instagram aktif setelah integrasi Meta)

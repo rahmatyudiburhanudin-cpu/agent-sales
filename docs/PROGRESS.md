@@ -3,7 +3,7 @@
 > Panduan kerja: **[`ARCHITECTURE.md`](ARCHITECTURE.md) v1.8 (final)**. Instruksi untuk AI assistant: [`../AGENTS.md`](../AGENTS.md). File ini hanya mencatat **apa yang sudah dikerjakan**.
 > Nomor di kurung (mis. `§6.3`) merujuk ke bagian di ARCHITECTURE.md.
 >
-> Terakhir diperbarui: 2026-12-28 · Fase berjalan: **Fase 3 (Dashboard minimal)** · Tes: **367 lolos** (10 `ara_common` + 357 backend; tes live opsional di-skip)
+> Terakhir diperbarui: 2026-12-28 · Fase berjalan: **Fase 3 (Dashboard minimal)** · Tes: **375 lolos** (10 `ara_common` + 365 backend; tes live opsional di-skip)
 
 Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
@@ -155,7 +155,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
 ## Fase 5 — Gambar & Video (docs/MEDIA_ARCHITECTURE.md, disetujui user 2026-12-30)
 - [x] **M1 — fondasi** (tanpa token): migrasi **0015** (budget scope `image`/`video`, service tarif `seedream`, `briefs.media_kind`, tabel `media_jobs`); Media adapter cost-gateway `app/cost_gateway/media.py` + `POST /v1/media/image`, `/v1/media/video/submit`, `/v1/media/video/poll` (reserve → panggil → settle; video async, `provider_job_id` disimpan segera, timeout submit → `UNKNOWN` tanpa POST ulang, sweeper menutup dengan estimasi); provider **palsu** (`MEDIA_PROVIDER=fake`: PNG/MP4 deterministik bertanda `ara-fake-media`) + klien **Seedream/Seedance** (`MEDIA_PROVIDER=byteplus`, key `byteplus_api_key`) dites dengan MockTransport; biaya **teks/gambar/video terpisah** di `/cost` Telegram (`/setlimit gambar|video`), `GET /v1/usage` + halaman web **Usage & biaya** (kartu per jenis, stacked bar harian dengan tabel, budget, per model, riwayat job). Seed: budget image Rp200rb, video Rp1jt, total Rp1,8jt; tarif Seedream/Seedance SEMENTARA. Tes +16
-- [ ] **M2** — pipeline gambar + `/gambar` + pratinjau Telegram/web
+- [x] **M2 — pipeline gambar** (`/gambar`, alias `/image`): `briefs.media_kind='image'` → Penulis menulis caption **+ `image_prompt`** (prompt `content-v5`: tanpa teks/angka/logo di gambar, tanpa wajah tokoh nyata, tanpa merek lain) → QA ikut memeriksa prompt → `IMAGE_GENERATING` (worker → cost-gateway `/v1/media/image`, 1080×1350) → storage (key hash isi, `media_jobs.result_keys`) → approval dengan gambar + flag `gambar_ai`. Prompt sama (revisi caption saja) → gambar lama dipakai ulang (tidak bayar dua kali); budget habis → `BLOCKED_BUDGET` dilanjutkan dari langkah gambar; gagal provider → FAILED + notifikasi. ig-gateway menolak aset provider palsu (`FAKE_ASSET`). Pratinjau: Telegram (foto approval yang sudah ada) dan web (`GET /v1/media?key=` + proxy BFF `/api/media`, gambar di detail approval & daftar Content, label "gambar AI"). Tes +8
 - [ ] **M3** — pipeline video: `/video`, approval naskah, submit/poll, compose FFmpeg, pratinjau, publish Reels
 - [ ] **M4** — spike live Seedream & Seedance (butuh token)
 - [ ] **M5** — AUDIO_CHECK (Whisper) + subtitle

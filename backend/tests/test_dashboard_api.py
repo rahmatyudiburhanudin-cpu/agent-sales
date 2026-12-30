@@ -269,3 +269,20 @@ def test_usage_split_by_kind(env):
     assert {d["kind"] for d in u["daily"]} == {"llm", "image", "video"}
     assert u["media_jobs"][0]["kind"] == "video" and u["media_jobs"][0]["seconds"] == 10
     assert env["api"].get("/v1/usage").status_code == 401
+
+
+def test_media_preview_endpoint(env, tmp_path, monkeypatch):
+    from app.core.media import DirMediaStore
+    from app.cost_gateway.media import fake_png
+    monkeypatch.setenv("MEDIA_DIR", str(tmp_path))
+    store = DirMediaStore(tmp_path)
+    key = store.put_bytes(fake_png("x"))
+    import app.core.media as m
+    monkeypatch.setattr(m, "media_store_from_env", lambda: store)
+    r = env["api"].get("/v1/media", params={"key": key}, headers=hdr(env, "viewer"))
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png" and r.content.startswith(b"\x89PNG")
+    assert "immutable" in r.headers["cache-control"]
+    assert env["api"].get("/v1/media", params={"key": "../etc/passwd"}, headers=hdr(env, "viewer")).status_code == 422
+    missing = "media/" + "0" * 64 + ".png"
+    assert env["api"].get("/v1/media", params={"key": missing}, headers=hdr(env, "viewer")).status_code == 404
+    assert env["api"].get("/v1/media", params={"key": key}).status_code == 401

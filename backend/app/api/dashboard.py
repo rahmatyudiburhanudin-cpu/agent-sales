@@ -9,6 +9,7 @@ Didaftarkan di main.py (include_router di akhir file).
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -207,14 +208,16 @@ def list_content(status: str | None = Query(default=None, max_length=32),
     with pooled(dsn(), autocommit=True) as conn:
         rows = conn.execute(
             f"SELECT c.id, c.format, c.status, left(coalesce(c.caption, ''), 200), cardinality(c.asset_keys), "
-            f"c.scheduled_at, c.ig_media_id, c.created_at, c.brief_id, coalesce(c.caption, ''), c.hashtags "
+            f"c.scheduled_at, c.ig_media_id, c.created_at, c.brief_id, coalesce(c.caption, ''), c.hashtags, "
+            f"c.asset_keys, (SELECT b.media_kind FROM briefs b WHERE b.id = c.brief_id) "
             f"FROM content_items c WHERE {' AND '.join(where)} ORDER BY c.id DESC LIMIT %s OFFSET %s",
             (*args, limit + 1, offset)).fetchall()
         counts = dict(conn.execute("SELECT status, count(*) FROM content_items WHERE status <> 'EVAL' "
                                    "GROUP BY status").fetchall())
     return {"items": [{"id": r[0], "format": r[1], "status": r[2], "caption_preview": r[3], "images": r[4],
                        "scheduled_at": _iso(r[5]), "ig_media_id": r[6], "created_at": _iso(r[7]),
-                       "brief_id": r[8], "caption": r[9], "hashtags": list(r[10] or [])} for r in rows[:limit]],
+                       "brief_id": r[8], "caption": r[9], "hashtags": list(r[10] or []),
+                       "asset_keys": list(r[11] or [])[:10], "media_kind": r[12] or "none"} for r in rows[:limit]],
             "has_more": len(rows) > limit, "counts": counts}
 
 
@@ -277,3 +280,26 @@ def usage(_user: dict = Depends(current_user)) -> dict[str, Any]:
                         "content_id": r[6], "created_at": _iso(r[7]), "finished_at": _iso(r[8]),
                         "seconds": int(r[9]) if r[9] else None, "error": r[10] or None} for r in jobs],
     }
+
+
+# ------------------------------------------------------------------ media untuk pratinjau dashboard
+_MEDIA_KEY = re.compile(r"^media/[0-9a-f]{64}\.(png|jpg|webp|mp4)$")
+_MEDIA_TYPE = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "mp4": "video/mp4"}
+
+
+@router.get("/v1/media")
+def media_file(key: str = Query(max_length=120), _user: dict = Depends(current_user)):
+    """Bytes aset (gambar/video) untuk pratinjau di dashboard. Key = hash isi (tidak bisa ditebak dari luar);
+    hanya user login. Di-cache privat di browser (isi immutable)."""
+    from fastapi.responses import Response
+    from app.core.media import MediaError, media_store_from_env
+    if not _MEDIA_KEY.match(key):
+        raise HTTPException(status_code=422, detail={"error": "BAD_KEY"})
+    try:
+        data = media_store_from_env().get_bytes(key)
+    except (MediaError, FileNotFoundError, KeyError):
+        raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
+    except Exception:  # noqa: BLE001 — storage tidak bisa dihubungi
+        raise HTTPException(status_code=503, detail={"error": "STORAGE_UNAVAILABLE"})
+    return Response(data, media_type=_MEDIA_TYPE[key.rsplit(".", 1)[1]],
+                    headers={"Cache-Control": "private, max-age=86400, immutable", "X-Content-Type-Options": "nosniff"})

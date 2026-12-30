@@ -11,6 +11,7 @@ import DecisionPanel from "./decision-panel";
 const FLAG_TEXT: Record<string, string> = {
   foto_nama_terlihat: "Ada nama orang terlihat di foto — blur/crop sebelum diposting.",
   foto_data_internal: "Ada data internal terlihat di foto — blur/crop sebelum diposting.",
+  gambar_ai: "Gambar dibuat AI — periksa teks, logo, atau wajah yang aneh sebelum menyetujui.",
   mode_tes: "Draf dibuat mode TES (model non-Claude). Jangan dipakai untuk customer sungguhan.",
 };
 
@@ -66,9 +67,18 @@ export default async function ApprovalDetailPage({ params }: { params: Promise<{
           </p>
           {hashtags.length > 0 && <p className="mt-3 break-words text-sm text-sky-700">{hashtags.join(" ")}</p>}
           {images > 0 && (
-            <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
-              {images} gambar terlampir. Pratinjau gambar saat ini hanya di Telegram.
-            </p>
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {(p.asset_keys ?? []).slice(0, 10).map((k) => (
+                // eslint-disable-next-line @next/next/no-img-element -- aset privat lewat proxy BFF, bukan next/image
+                <img
+                  key={k}
+                  src={`/api/media?key=${encodeURIComponent(k)}`}
+                  alt="Gambar yang akan diposting"
+                  loading="lazy"
+                  className="aspect-[4/5] w-full rounded-lg bg-slate-100 object-cover ring-1 ring-slate-200"
+                />
+              ))}
+            </div>
           )}
         </Card>
 
