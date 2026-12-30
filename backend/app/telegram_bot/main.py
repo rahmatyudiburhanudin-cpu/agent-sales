@@ -257,7 +257,7 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
         if redis_url:
             import redis.asyncio as aioredis
 
-            from .notifications import LEAD_KINDS, run_forever
+            from .notifications import LEAD_KINDS, reminder_prefix, run_forever
             # socket_timeout > block XREADGROUP (5 dtk); default redis-py 8 ~5 dtk → TimeoutError terus
             r = aioredis.Redis.from_url(redis_url, socket_timeout=30, socket_connect_timeout=10)
 
@@ -280,6 +280,14 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
                         except Exception as e:  # noqa: BLE001 — pratinjau gagal tidak menahan approval
                             log.warning("pratinjau foto gagal: %s", type(e).__name__)
                     return approval_message(view)
+                if ev.get("kind") == "approval_reminder":
+                    # kirim ulang approval (dengan tombol) hanya bila masih PENDING; sudah diputuskan → lewati
+                    from .approval import approval_message
+                    view = await api.approval(chat_id, ev["approval_id"])
+                    if view.get("status") != "PENDING":
+                        return False
+                    text, rows = approval_message(view)
+                    return reminder_prefix(view["expires_at"]) + text, rows
                 if ev.get("kind") in LEAD_KINDS and ev.get("lead_id"):
                     from .notifications import format_notification, lead_suffix
                     base = format_notification(ev)

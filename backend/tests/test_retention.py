@@ -112,3 +112,41 @@ def test_worker_retention_job(seed, db, pg_cluster):
     assert ok and pub.events == [] and _dump(db, old)["username"] is None
     bad = retention_job("host=127.0.0.1 port=1 dbname=x user=app_retention", pub)
     assert bad is False and pub.events[0]["kind"] == "retention_failed"
+
+
+# ---------------------------------------------------------------- callback hapus data Meta
+def test_meta_deletion_request_anonymizes_matching_lead(seed, db, as_role):
+    import hashlib
+    from app.engine.retention import process_meta_deletions
+
+    ig = seed["ig"]
+    target, other = _lead(db, ig, "korban"), _lead(db, ig, "lain")
+    _populate(db, seed, target, "t")
+    _populate(db, seed, other, "o")
+    h = lambda s: hashlib.sha256(s.encode()).hexdigest()  # noqa: E731
+    db.execute("INSERT INTO data_deletion_requests (code, user_id_sha256) VALUES ('00000000000000aa', %s), "
+               "('00000000000000bb', %s)", (h("ext-t"), h("tidak-ada")))
+    done = process_meta_deletions(as_role("app_retention"))
+    assert done == [{"request_id": done[0]["request_id"], "leads": 1}, {"request_id": done[1]["request_id"], "leads": 0}]
+    assert _dump(db, target)["username"] is None and _dump(db, target)["ext"] == [None]
+    assert _dump(db, other)["username"] == "lain"                                     # lead lain tidak tersentuh
+    rows = db.execute("SELECT code, status, leads_anonymized, completed_at IS NOT NULL FROM data_deletion_requests "
+                      "ORDER BY code").fetchall()
+    assert rows == [("00000000000000aa", "COMPLETED", 1, True), ("00000000000000bb", "COMPLETED", 0, True)]
+    assert db.execute("SELECT actor FROM audit_log WHERE action='lead_forget'").fetchone()[0] == "meta:data_deletion"
+    assert process_meta_deletions(as_role("app_retention")) == []                     # idempoten
+
+
+def test_data_deletion_status_page_reads_db(db, monkeypatch, pg_cluster):
+    from fastapi.testclient import TestClient
+
+    from app.api import main as api_main
+    monkeypatch.setenv("API_DATABASE_URL", f"host=127.0.0.1 port={pg_cluster['port']} dbname=ara_test user=app_api")
+    db.execute("INSERT INTO data_deletion_requests (code, user_id_sha256, status, completed_at) "
+               "VALUES ('00000000000000cc', %s, 'COMPLETED', now())", ("a" * 64,))
+    db.execute("INSERT INTO data_deletion_requests (code, user_id_sha256) VALUES ('00000000000000dd', %s)", ("b" * 64,))
+    c = TestClient(api_main.app)
+    h = {"host": "agentsales.contoh.id", "x-forwarded-for": "1.2.3.4"}
+    assert "selesai" in c.get("/data-deletion", params={"code": "00000000000000cc"}, headers=h).text
+    assert "sedang diproses" in c.get("/data-deletion", params={"code": "00000000000000dd"}, headers=h).text
+    assert "belum tercatat" in c.get("/data-deletion", params={"code": "00000000000000ee"}, headers=h).text

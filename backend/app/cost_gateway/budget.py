@@ -11,6 +11,7 @@ Aturan yang dijaga di sini:
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -68,6 +69,25 @@ def _lock_budgets(conn: psycopg.Connection, ids: list[int]) -> list[tuple]:
     ).fetchall()
 
 
+def rollover_period(conn: psycopg.Connection, period: str) -> list[tuple[str, int]]:
+    """Buat baris budget `period` dengan limit sama seperti periode terakhir sebelumnya (pemakaian mulai 0).
+
+    Scope yang sudah ada di `period` tidak disentuh (limit yang diset admin menang). Aman dipanggil berulang
+    dan bersamaan (ON CONFLICT DO NOTHING). Mengembalikan [(scope, limit_idr)] yang baru dibuat.
+    """
+    created = conn.execute(
+        """INSERT INTO budgets (scope, lock_rank, period, limit_idr)
+           SELECT scope, lock_rank, %(p)s, limit_idr FROM budgets
+           WHERE period = (SELECT max(period) FROM budgets WHERE period < %(p)s)
+           ON CONFLICT (scope, period) DO NOTHING
+           RETURNING id, scope, limit_idr""", {"p": period}).fetchall()
+    for bid, scope, limit_idr in created:
+        conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) "
+                     "VALUES ('system:rollover', 'budget_rollover', 'budget', %s, %s)",
+                     (bid, json.dumps({"scope": scope, "period": period, "limit_idr": limit_idr})))
+    return [(scope, limit_idr) for _bid, scope, limit_idr in sorted(created, key=lambda r: r[1])]
+
+
 def reserve(conn: psycopg.Connection, *, service: str, model: str, priority: str, est_cost_usd: Decimal,
             fx_rate: Decimal, fx_markup: Decimal = DEFAULT_FX_MARKUP, expires_in: timedelta,
             agent: str | None = None, run_id: int | None = None, step_id: int | None = None,
@@ -87,6 +107,10 @@ def reserve(conn: psycopg.Connection, *, service: str, model: str, priority: str
     with conn.transaction():
         ids = [r[0] for r in conn.execute(
             "SELECT id FROM budgets WHERE period = %s AND scope = ANY(%s)", (period, scopes)).fetchall()]
+        if len(ids) < len(scopes):  # bulan baru belum punya baris budget -> salin dari periode terakhir
+            rollover_period(conn, period)
+            ids = [r[0] for r in conn.execute(
+                "SELECT id FROM budgets WHERE period = %s AND scope = ANY(%s)", (period, scopes)).fetchall()]
         rows = _lock_budgets(conn, ids)
         found = {r[1] for r in rows}
         missing = set(scopes) - found

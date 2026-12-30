@@ -63,6 +63,33 @@ def forget_lead(conn: psycopg.Connection, lead_id: int, *, actor: str = "cli") -
     return counts
 
 
+def process_meta_deletions(conn: psycopg.Connection, *, limit: int = 20) -> list[dict[str, Any]]:
+    """Permintaan hapus dari callback Meta (tabel data_deletion_requests, status RECEIVED) → anonimkan semua lead
+    yang identitas Instagram-nya cocok (dibandingkan lewat sha256; ID mentah tidak disimpan) → COMPLETED.
+    Tidak ada lead yang cocok (mis. akun ARA sendiri yang mencabut akses app) tetap COMPLETED dengan 0 lead."""
+    done = []
+    reqs = conn.execute("SELECT id, user_id_sha256 FROM data_deletion_requests WHERE status = 'RECEIVED' "
+                        "ORDER BY id LIMIT %s", (limit,)).fetchall()
+    for rid, uid_hash in reqs:
+        with conn.transaction():
+            if conn.execute("SELECT 1 FROM data_deletion_requests WHERE id = %s AND status = 'RECEIVED' FOR UPDATE",
+                            (rid,)).fetchone() is None:
+                continue  # diproses proses lain
+            lead_ids = [r[0] for r in conn.execute(
+                "SELECT DISTINCT lead_id FROM lead_identities WHERE external_id IS NOT NULL "
+                "AND encode(sha256(convert_to(external_id, 'UTF8')), 'hex') = %s ORDER BY 1", (uid_hash,)).fetchall()]
+            for lid in lead_ids:
+                counts = _anonymize_leads(conn, [lid])
+                conn.execute("INSERT INTO retention_runs (kind, lead_id, rows_anonymized_json, finished_at) "
+                             "VALUES ('deletion_request', %s, %s, now())", (lid, json.dumps(counts)))
+                conn.execute("INSERT INTO audit_log (actor, action, subject_type, subject_id, hashes_json) "
+                             "VALUES ('meta:data_deletion', 'lead_forget', 'lead', %s, %s)", (lid, json.dumps(counts)))
+            conn.execute("UPDATE data_deletion_requests SET status = 'COMPLETED', leads_anonymized = %s, "
+                         "completed_at = now() WHERE id = %s", (len(lead_ids), rid))
+        done.append({"request_id": rid, "leads": len(lead_ids)})
+    return done
+
+
 def run_scheduled(conn: psycopg.Connection) -> dict[str, Any]:
     """Retensi harian:
     - run_steps (konteks agent) > 90 hari → dikosongkan

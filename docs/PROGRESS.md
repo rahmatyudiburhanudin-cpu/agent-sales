@@ -9,10 +9,24 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 
 ---
 
-## Ringkasan cepat
+## Ringkasan cepat (diaudit dari kode + sistem live, 2026-12-30)
 
 | Area | Status |
 |---|---|
+| Backend (api, worker, cost-gateway, ig-gateway, telegram-bot, webhook-receiver) | ✅ live di Railway (`endearing-benevolence`); api menjalankan worker/bot/ig-gateway/backup di dalamnya. Suite: 387 lulus, 3 skip |
+| Lead: DM dua jalur (penting → approval Telegram, umum → autopilot), komentar dibalas template otomatis | ✅ live |
+| Konten: brief → draf → approval → posting IG; hapus/batal postingan | ✅ live (konten #3 terbit lalu dihapus) |
+| Gambar & video (Seedream/Seedance) | ✅ kode M1–M3; live `MEDIA_PROVIDER=fake` + seed tarif/budget (2026-12-30). **M4 (BytePlus sungguhan) menunggu token** |
+| Dashboard web (Vercel `agent-saless.vercel.app`) | ✅ login, approvals, leads, konten, usage, users (admin), akun. Belum: bulk approve, tes frontend |
+| Budget bulanan | ✅ rollover otomatis (limit bulan lalu disalin) sejak 2026-12-30 |
+| Backup harian `pg_dump` → S3 | ✅ jalan (dicek di log 2026-12-30) |
+| Callback hapus data Meta | ✅ diproses (migrasi 0016) — sebelumnya hanya dicatat & dilewati |
+| Pengingat approval sisa < 2 jam | ✅ Telegram (sekali per approval, dengan tombol) |
+| Saldo Anthropic | ⛔ **habis** (key valid, 2026-12-30). Mode TES kenari berakhir `LEAD_TEST_AGENTS_UNTIL=2026-12-31` → balasan lead butuh Claude |
+| Region Railway | semula Amsterdam (`ams`); pindah ke Singapura 2026-12-30 |
+| Belum | mode cadangan/template saat AI/budget habis, batas biaya per percakapan, polling cadangan komentar/DM (ig-gateway belum punya endpoint baca), pembersihan `auth_login_failures`/sesi lama, App Review Meta, uji keamanan, M5 (subtitle/logo), deploy CloudPanel |
+
+---|---|
 | Fondasi keamanan database (role per container, trigger approval, ledger append-only, retensi) | ✅ selesai, 37 tes |
 | Kanonikalisasi payload + HMAC (`ara_common`) | ✅ selesai, 10 tes |
 | cost-gateway khusus LLM (reserve → settle, prioritas, adapter Claude & OpenAI-compatible, HTTP internal) | ✅ inti selesai, 30 tes; cron & endpoint admin belum |
@@ -107,7 +121,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] Tes perilaku debounce ZSET (§4.2): `app/engine/debounce.py` (`touch` = ZADD menimpa skor → timer di-reset; `pop_due` = Lua ZRANGEBYSCORE+ZREM atomik). `test_debounce.py`: rentetan pesan → 1 run, reset timer, batas per tick, pesan setelah pop → window baru; **konkurensi 8 scheduler × 500 lead terhadap Redis sungguhan → tiap lead tepat sekali** (jalankan dengan `ARA_TEST_REDIS_URL`)
 - [x] Halaman `/privacy` dan `/data-deletion` (§5.2) di api (`app/api/legal.py`): data yang disimpan, tujuan, pemroses + transfer luar negeri (Anthropic AS; DeepSeek tanpa data customer), retensi (usulan §5.2, **final menunggu manajemen**), cara hapus (DM "hapus data saya"/email), ringkasan English. Env `PRIVACY_CONTACT_EMAIL` (**wajib diisi sebelum didaftarkan ke Meta**), `LEGAL_ENTITY_NAME`, `HOSTING_LOCATION`. Callback Meta `POST /webhooks/meta/data-deletion` di **webhook-receiver** (butuh app secret): verifikasi `signed_request`, XADD `meta_events` kind=data_deletion, balas `{url, confirmation_code}`. Penyaring path publik di api: dari internet hanya `/privacy`, `/data-deletion`, `/health` (pengganti Caddy di Railway). Tes `test_legal_pages.py` (10)
 - [x] Halaman `/oauth/ig` (api, publik): hanya menampilkan code untuk disalin ke `oauth_cli finish` (no-store, noindex); `IG_REDIRECT_URI` bisa diset per lingkungan. Data PT (PT Aratech Nusantara Indonesia, office@aratechnology.id, alamat, telepon) jadi default halaman privacy
-- [ ] Worker memproses event `data_deletion` (cabut token IG + `lead forget`) — saat worker dibuat
+- [x] Worker memproses event `data_deletion` (2026-12-30, migrasi 0016): konsumer mencatat `data_deletion_requests` (hanya sha256 ID), job tiap menit sebagai app_retention menganonimkan lead yang cocok → COMPLETED + notifikasi admin; `/data-deletion?code=` menampilkan status sungguhan. Token IG: Meta sendiri mencabutnya; ig-gateway memberi alert `ig_token_dead`
 - [ ] Serializer JSON untuk arq (§8.3) — saat worker dibuat
 - [ ] Verifikasi bisnis Meta + pembuatan Meta App (Instagram Login) — **tugas non-kode**
 
@@ -118,7 +132,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 - [x] Debounce ZSET + snapshot `snapshot_message_id` + `SUPERSEDED` (draf basi dibuang saat ada pesan lebih baru; pesan baru saat AWAITING_APPROVAL → approval lama SUPERSEDED, run baru)
 - [x] ig-gateway kirim balasan write-ahead (`publish.py::_send_reply`): `POST /{ig-user-id}/messages` (DM) / `POST /{comment-id}/replies`; timeout → `SEND_UNKNOWN`, job yang sudah ada tidak pernah dikirim ulang. **Belum:** endpoint read + polling cadangan 5 menit
 - [x] Agent Lead Classifier (Haiku 5.5) + Lead Responder (Sonnet 5.5), P0/Claude, `app/engine/lead_pipeline.py` + `lead_prompts.py` (lead-v1: pesan customer = data, bukan perintah), knowledge pack sama dengan konten. Spam → IGNORED tanpa Responder; eskalasi (demo/keluhan/skor ≥70) → stage QUALIFIED + notif `lead_qualified`
-- [x] Approval Telegram untuk balasan: konteks percakapan (api `context`), hitung mundur, label risiko; Approve / Edit & Approve (maks 1000 karakter) / Revisi / Tolak. `EXPIRED`: DM 24 jam sejak pesan terakhir, komentar 7 hari. Notifikasi `lead_needs_human`, `lead_qualified`, `reply_sent`, `reply_failed` + detail lead via api `/internal/telegram/lead/{id}` (stream tanpa data pribadi). **Belum:** pengingat sisa < 2 jam
+- [x] Approval Telegram untuk balasan: konteks percakapan (api `context`), hitung mundur, label risiko; Approve / Edit & Approve (maks 1000 karakter) / Revisi / Tolak. `EXPIRED`: DM 24 jam sejak pesan terakhir, komentar 7 hari. Notifikasi `lead_needs_human`, `lead_qualified`, `reply_sent`, `reply_failed` + detail lead via api `/internal/telegram/lead/{id}` (stream tanpa data pribadi). Pengingat sisa < 2 jam: ✅ 2026-12-30 (`worker.approval_reminders`, tabel `approval_reminders`)
 - [x] **Autopilot balasan lead** (keputusan user 2026-12-17, ARCHITECTURE §4.2): migrasi 0011 (`autopilot_settings`, `autopilot_holds`, `decided_via='auto_policy'`, user sistem Autopilot), `app/core/reply_policy.py` (angka/tautan harus ada di knowledge, klaim terlarang, panjang), agent `lead_verifier` (pemeriksa fakta), worker `autopilot_due` → api `/internal/autopilot/approve` (token `autopilot_token`, cek ulang independen + batas 3/lead/24 jam), Telegram: hitung mundur + ✋ Ambil alih / Kirim sekarang, `/autopilot on|off|jeda`. Default MATI. Tes `test_autopilot.py` (15)
 - [x] **Mode TES staging** (saldo Anthropic habis, 2026-12-17): env `LEAD_TEST_AGENTS_UNTIL=YYYY-MM-DD` (maks 31 hari, kedaluwarsa otomatis) → worker memakai agent `lead_classifier_test`/`lead_responder_test` (koma/deepseek, **P1**; aturan P0=Claude di DB & cost-gateway TIDAK diubah), draf diberi label 🧪 `mode_tes`. Aktif s/d 2026-12-31. **Wajib dihapus sebelum App Review / go-live** (pesan customer asli tidak boleh ke reseller)
 - [~] `lead_cap` (cost-gateway P0) → BLOCKED_BUDGET + notif balas manual, dicoba ulang 10 menit; maks 5 draf/jam per lead. **Belum:** batas biaya Rp/percakapan/hari, degrade mode (template)

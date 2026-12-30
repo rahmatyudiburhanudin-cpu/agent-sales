@@ -17,6 +17,7 @@ import hmac
 from decimal import Decimal
 import json
 import os
+import re
 from typing import Any
 
 import httpx
@@ -84,7 +85,16 @@ def oauth_ig(code: str | None = Query(default=None, max_length=2048),
 
 @app.get("/data-deletion", response_class=HTMLResponse)
 def data_deletion(code: str | None = Query(default=None, max_length=64)) -> str:
-    return data_deletion_html(code)
+    status = None
+    if code is not None and re.fullmatch(r"[0-9a-f]{16}", code):
+        try:
+            with pooled(dsn(), autocommit=True) as conn:
+                row = conn.execute("SELECT status, completed_at FROM data_deletion_requests WHERE code = %s",
+                                   (code,)).fetchone()
+        except Exception:  # noqa: BLE001 — halaman publik tetap tampil; status "sedang diproses"
+            row = ("RECEIVED", None)
+        status = row[0] if row else "UNKNOWN"
+    return data_deletion_html(code, status)
 
 COST_ROLES = {"admin", "approver", "viewer"}
 

@@ -7,6 +7,8 @@ aman saat dua container hidup bersamaan ketika redeploy):
 - fx           : kurs USD→IDR harian ke fx_rates (sumber default: ECB via Frankfurter; JISDOR tidak punya
                  API resmi). Sekali per hari, mulai 10:00 WIB, juga saat start bila hari ini belum ada.
 - fx_stale     : kurs terakhir > 3 hari → notifikasi operasional (maks. 1x per hari).
+- rollover     : baris budget bulan berjalan belum ada → salin limit bulan sebelumnya + notifikasi admin
+                 (reserve juga melakukannya sendiri sebagai cadangan, jadi pergantian bulan tidak memutus AI).
 - weekly       : ringkasan biaya 7 hari ke admin, Senin 08:00 WIB (dedupe via tabel cron_runs).
 Belum: cek saldo provider (Anthropic tidak punya API saldo), rekonsiliasi malam.
 """
@@ -25,21 +27,30 @@ import psycopg
 
 from app.core.notify import Publisher
 
-from .budget import _close
-from .money import JAKARTA
+from .budget import _close, rollover_period
+from .money import JAKARTA, period_of
 
 log = logging.getLogger("cost_gateway.cron")
 
 FX_URL = "https://api.frankfurter.dev/v1/latest?base=USD&symbols=IDR"
 FX_STALE_DAYS = 3
 LOCKS = {"sweeper": 710_001, "fx": 710_002, "fx_stale": 710_003, "weekly": 710_004, "balance": 710_005,
-         "recon": 710_006}
+         "recon": 710_006, "rollover": 710_007}
 
 
 def claim(conn: psycopg.Connection, job: str, run_key: str) -> bool:
     """True bila proses ini yang pertama menjalankan (job, run_key)."""
     return conn.execute("INSERT INTO cron_runs (job, run_key) VALUES (%s, %s) ON CONFLICT DO NOTHING "
                         "RETURNING 1", (job, run_key)).fetchone() is not None
+
+
+def rollover_budgets(conn: psycopg.Connection, publisher: Publisher | None, now: datetime) -> list:
+    period = period_of(now)
+    created = rollover_period(conn, period)
+    if created and publisher is not None:
+        publisher.publish({"kind": "budget_rollover", "audience": "admin", "period": period,
+                           "limits": [{"scope": s, "limit_idr": lim} for s, lim in created]})
+    return created
 
 
 # ------------------------------------------------------------------ sweeper (§6.4)
@@ -179,6 +190,7 @@ class Scheduler:
         self.last_stale_day: date | None = None
         self.last_balance_day: date | None = None
         self.last_recon_day: date | None = None
+        self.last_rollover_period: str | None = None
 
     def _locked(self, conn: psycopg.Connection, job: str, fn: Callable[[], Any]) -> Any:
         if not conn.execute("SELECT pg_try_advisory_lock(%s)", (LOCKS[job],)).fetchone()[0]:
@@ -194,6 +206,10 @@ class Scheduler:
         done: dict[str, Any] = {}
         with psycopg.connect(self.dsn, autocommit=True) as conn:
             done["sweeper"] = self._locked(conn, "sweeper", lambda: sweep_expired(conn))
+            if self.last_rollover_period != period_of(now):
+                done["rollover"] = self._locked(conn, "rollover", lambda: rollover_budgets(conn, self.publisher, now))
+                if done["rollover"] is not None:
+                    self.last_rollover_period = period_of(now)
             have_today = conn.execute("SELECT 1 FROM fx_rates WHERE (fetched_at AT TIME ZONE 'Asia/Jakarta')::date = %s",
                                       (today,)).fetchone()
             if self.last_fx_day != today and (now.hour >= 10 or not have_today):

@@ -126,15 +126,24 @@ email {contact}. See <a href="/data-deletion">data deletion instructions</a>.</p
 _CODE = re.compile(r"^[0-9a-f]{16}$")
 
 
-def data_deletion_html(code: str | None = None) -> str:
+def data_deletion_html(code: str | None = None, state: str | None = None) -> str:
+    """state dari data_deletion_requests: RECEIVED / COMPLETED / UNKNOWN (belum tercatat); None = tidak dicek."""
     c = _cfg()
     contact = f'<a href="mailto:{c["mailto"]}">{c["email"]}</a>' if c["mailto"] else c["email"]
     status = ""
     if code is not None:
-        if _CODE.match(code):
+        if _CODE.match(code) and state == "COMPLETED":
+            status = (f'<p style="padding:12px;background:#dafbe1;border:1px solid #4ac26b">Permintaan penghapusan '
+                      f"dengan kode <code>{code}</code> sudah <strong>selesai</strong>: data terkait telah dihapus/dianonimkan. "
+                      "/ Your deletion request has been completed.</p>")
+        elif _CODE.match(code) and state == "UNKNOWN":
+            status = (f'<p style="padding:12px;background:#fff8c5">Kode <code>{code}</code> belum tercatat. Bila permintaan '
+                      "baru saja dikirim, muat ulang halaman ini beberapa menit lagi. / Not found yet; please retry "
+                      "in a few minutes.</p>")
+        elif _CODE.match(code):
             status = (f'<p style="padding:12px;background:#ddf4ff;border:1px solid #54aeff">Permintaan penghapusan '
-                      f"dengan kode <code>{code}</code> sudah kami terima dan akan diproses paling lambat 14 hari "
-                      "kerja. / Your deletion request has been received.</p>")
+                      f"dengan kode <code>{code}</code> sudah kami terima dan sedang diproses (paling lambat 14 hari "
+                      "kerja). / Your deletion request has been received and is being processed.</p>")
         else:
             status = '<p style="padding:12px;background:#fff8c5">Kode konfirmasi tidak dikenali.</p>'
     return _page(f"Penghapusan Data — {c['entity']}", f"""

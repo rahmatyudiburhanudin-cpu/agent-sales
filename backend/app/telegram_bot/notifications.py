@@ -10,6 +10,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from typing import Any
 
 from app.core.notify import STREAM
@@ -40,6 +41,13 @@ def lead_suffix(lead: dict[str, Any]) -> str:
     return out
 
 
+def reminder_prefix(expires_at: str, now: datetime | None = None) -> str:
+    left = datetime.fromisoformat(expires_at) - (now or datetime.now(timezone.utc))
+    mins = max(1, int(left.total_seconds() // 60))
+    when = f"{mins} menit" if mins < 60 else f"{mins // 60} jam {mins % 60} menit"
+    return f"⏰ PENGINGAT: approval ini berakhir {when} lagi. Setelah itu draf tidak bisa disetujui.\n\n"
+
+
 def format_notification(ev: dict[str, Any]) -> str | None:
     if ev.get("kind") == "budget_alert":
         scope = SCOPE_LABEL.get(ev["scope"], ev["scope"])
@@ -56,6 +64,13 @@ def format_notification(ev: dict[str, Any]) -> str | None:
                     if ev["scope"] != "lead_cap" else "Jatah balasan lead hampir habis.")
         return (f"{head}\nTerpakai {rupiah(used)} dari {rupiah(limit)}.\n{body}\n\n"
                 f"Naikkan limit: /setlimit {ev['scope'].replace('_cap', '')} <nominal> · cek: /cost")
+    if ev.get("kind") == "approval_reminder":   # cadangan bila detail approval gagal diambil
+        return (f"⏰ PENGINGAT: approval #{ev['approval_id']} berakhir kurang dari 2 jam lagi. "
+                "Putuskan lewat pesan approval sebelumnya atau dashboard.")
+    if ev.get("kind") == "budget_rollover":
+        rows = "\n".join(f"• {SCOPE_LABEL.get(x['scope'], x['scope'])}: {rupiah(x['limit_idr'])}" for x in ev["limits"])
+        return (f"🗓 Budget {ev['period']} dibuat otomatis (limit sama dengan bulan lalu, pemakaian mulai 0):\n{rows}\n\n"
+                "Ubah bila perlu: /setlimit <scope> <nominal> · cek: /cost")
     if ev.get("kind") == "ig_token_expiring":
         icon = "⛔" if ev["stage"] <= 3 else "⚠️"
         return (f"{icon} Token Instagram @{ev['username']} kedaluwarsa dalam {ev['days_left']} hari "
@@ -82,6 +97,11 @@ def format_notification(ev: dict[str, Any]) -> str | None:
     if ev.get("kind") == "retention_failed":
         return (f"🚨 Retensi data harian GAGAL: {ev.get('reason', '-')}\n"
                 "Data customer lama belum dianonimkan hari ini; dicoba ulang otomatis. Cek log worker.")
+    if ev.get("kind") == "meta_data_deletion":
+        who = (f"{ev['leads']} lead dianonimkan." if ev.get("leads") else
+               "Tidak ada lead yang cocok (biasanya akun yang mencabut akses app, mis. akun ARA sendiri).")
+        return (f"🗑 Permintaan hapus data dari Meta #{ev['request_id']} selesai diproses. {who}\n"
+                "Bila akun Instagram ARA yang mencabut akses: posting & balasan berhenti sampai akun dihubungkan ulang.")
     if ev.get("kind") == "provider_low_balance":
         days = f", ±{ev['days_left']} hari lagi" if ev.get("days_left") is not None else ""
         return (f"⚠️ Saldo {ev['service']} menipis: estimasi ${ev['balance_usd']}{days}.\n"
@@ -174,6 +194,8 @@ async def process_batch(r, consumer: str, recipients: Callable[[str], Awaitable[
                 try:
                     for chat_id in await recipients(ev.get("audience", "admin")):
                         custom = await render(ev, chat_id) if render is not None else None
+                        if custom is False:      # render memutuskan tidak perlu dikirim (mis. sudah diputuskan)
+                            continue
                         if custom is not None:
                             await send(chat_id, custom[0], custom[1])
                         elif text is not None:

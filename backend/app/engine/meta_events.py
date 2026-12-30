@@ -12,8 +12,10 @@ XACK hanya setelah event diproses; error DB → event tetap pending dan dicoba l
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -158,6 +160,22 @@ def ingest(conn: psycopg.Connection, r, ev: Inbound, *, notify=None) -> str:
     return "new"
 
 
+def record_deletion_request(conn: psycopg.Connection, body: str) -> bool:
+    """Catat permintaan hapus dari callback Meta (hanya hash ID). Body rusak → dibuang (sudah divalidasi receiver)."""
+    try:
+        ev = json.loads(body)
+        code, uid = str(ev["code"]), str(ev["user_id"])
+    except (ValueError, KeyError, TypeError):
+        log.warning("event data_deletion rusak, dibuang")
+        return False
+    if not re.fullmatch(r"[0-9a-f]{16}", code) or not uid:
+        log.warning("event data_deletion tidak valid, dibuang")
+        return False
+    conn.execute("INSERT INTO data_deletion_requests (code, user_id_sha256) VALUES (%s, %s) "
+                 "ON CONFLICT (code) DO NOTHING", (code, hashlib.sha256(uid.encode()).hexdigest()))
+    return True
+
+
 # ---------------------------------------------------------------- loop konsumer
 def ensure_group(r) -> None:
     try:
@@ -182,7 +200,12 @@ def consume(conn: psycopg.Connection, r, consumer: str, *, count: int = 50, noti
                 if not fields:
                     continue  # entri pending yang sudah dipangkas MAXLEN
                 kind = _field(fields, "kind")
-                if kind:  # mis. data_deletion dari callback Meta (akun ARA sendiri) — diproses terpisah
+                if kind == "data_deletion":  # callback Meta → dicatat; dianonimkan oleh job retensi (app_retention)
+                    res = "data_deletion" if record_deletion_request(conn, _field(fields, "body") or "") else "invalid"
+                    stats[res] = stats.get(res, 0) + 1
+                    r.xack(STREAM, GROUP, msg_id)
+                    continue
+                if kind:
                     log.info("event %s: kind=%s (dilewati konsumer pesan)", msg_id, kind)
                     stats["other"] = stats.get("other", 0) + 1
                     r.xack(STREAM, GROUP, msg_id)

@@ -113,8 +113,13 @@ def test_consume_stream_acks_valid_and_invalid(env):
     r.xadd("meta_events", {"body": json.dumps(dm_body()), "received_at": "1"})
     r.xadd("meta_events", {"body": "bukan json", "received_at": "1"})
     r.xadd("meta_events", {"kind": "data_deletion", "body": "{}"})
+    r.xadd("meta_events", {"kind": "data_deletion", "body": json.dumps({"kind": "data_deletion", "user_id": "9001",
+                                                                        "code": "0123456789abcdef"})})
+    r.xadd("meta_events", {"kind": "lainnya", "body": "{}"})
     stats = meta_events.consume(env["w"], r, "t1")
-    assert stats == {"new": 1, "invalid": 1, "other": 1}
+    assert stats == {"new": 1, "invalid": 2, "data_deletion": 1, "other": 1}
+    row = env["db"].execute("SELECT status, user_id_sha256 FROM data_deletion_requests WHERE code='0123456789abcdef'").fetchone()
+    assert row[0] == "RECEIVED" and row[1] != "9001" and len(row[1]) == 64   # ID mentah tidak disimpan
     assert r.xpending("meta_events", "worker")["pending"] == 0
     assert meta_events.consume(env["w"], r, "t1") == {}               # tidak diproses ulang
 

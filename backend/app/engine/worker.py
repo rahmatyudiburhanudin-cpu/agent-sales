@@ -399,6 +399,29 @@ def stale_content(ctx: Ctx) -> list[str]:
     return out
 
 
+REMIND_BEFORE = "2 hours"   # ARCHITECTURE §7: pengingat bila sisa jendela approval < 2 jam
+
+
+def approval_reminders(ctx: Ctx) -> list[int]:
+    """Approval PENDING yang berakhir < 2 jam lagi → satu kali pengingat ke approver (bot mengirim ulang dengan tombol).
+    Dicatat dulu (INSERT … ON CONFLICT DO NOTHING) supaya tidak dobel walau worker restart / dua worker hidup."""
+    sent = []
+    rows = ctx.conn.execute(
+        "SELECT a.id, a.subject_type, a.expires_at FROM approvals a WHERE a.status = 'PENDING' "
+        f"AND a.expires_at > now() AND a.expires_at <= now() + interval '{REMIND_BEFORE}' "
+        "AND a.subject_type IN ('content', 'script', 'reply') "
+        "AND NOT EXISTS (SELECT 1 FROM approval_reminders r WHERE r.approval_id = a.id) ORDER BY a.expires_at LIMIT 20"
+    ).fetchall()
+    for aid, subject, expires_at in rows:
+        if ctx.conn.execute("INSERT INTO approval_reminders (approval_id) VALUES (%s) ON CONFLICT DO NOTHING "
+                            "RETURNING 1", (aid,)).fetchone() is None:
+            continue
+        _notify_safe(ctx, {"kind": "approval_reminder", "audience": "approver", "approval_id": aid,
+                           "subject_type": subject, "expires_at": expires_at.isoformat()})
+        sent.append(aid)
+    return sent
+
+
 def knowledge_sync_job(dsn: str, publisher: Publisher | None) -> bool:
     """Knowledge ikut ter-deploy di image → catat versi (default material, §6.6). True bila sukses."""
     try:
@@ -433,13 +456,32 @@ def retention_job(dsn: str, publisher: Publisher | None) -> bool:
         return False
 
 
+def meta_deletion_job(dsn: str, publisher: Publisher | None) -> list:
+    """Permintaan hapus dari callback Meta → anonimkan (app_retention). Dijalankan tiap ~1 menit; gagal → dicoba lagi."""
+    from .retention import process_meta_deletions
+    try:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            done = process_meta_deletions(conn)
+    except Exception as e:  # noqa: BLE001
+        log.warning("proses data deletion Meta gagal (dicoba lagi): %s", type(e).__name__)
+        return []
+    for d in done:
+        log.info("data deletion Meta #%s selesai: %s lead dianonimkan", d["request_id"], d["leads"])
+        if publisher is not None:
+            try:
+                publisher.publish({"kind": "meta_data_deletion", "audience": "admin", **d})
+            except Exception:  # noqa: BLE001
+                pass
+    return done
+
+
 def tick(ctx: Ctx) -> dict[str, Any]:
     return {"briefs": new_briefs(ctx), "decisions": decided_approvals(ctx), "scripts": script_decisions(ctx),
             "videos": video_runs(ctx), "blocked": blocked_runs(ctx),
             "stale": stale_content(ctx), "published": scheduled_publish(ctx), "deleted": delete_requests(ctx),
             "lead_events": lead_events(ctx), "lead_runs": lead_due(ctx), "autopilot": autopilot_due(ctx),
             "lead_replies": lead_decisions(ctx),
-            "lead_blocked": lead_blocked(ctx)}
+            "lead_blocked": lead_blocked(ctx), "reminders": approval_reminders(ctx)}
 
 
 def main() -> None:  # pragma: no cover - loop proses
@@ -452,6 +494,7 @@ def main() -> None:  # pragma: no cover - loop proses
     retention = DailySchedule(int(os.environ.get("RETENTION_HOUR", "3"))) if retention_dsn else None
     if retention is None:
         log.warning("RETENTION_DATABASE_URL tidak diset: retensi harian NONAKTIF")
+    deletion_next = 0.0
     kb_next = 0.0  # kb sync: saat start, lalu dicoba ulang tiap 5 menit sampai berhasil (migrasi bisa belum jalan)
     log.info("worker konten aktif")
     while True:
@@ -465,6 +508,9 @@ def main() -> None:  # pragma: no cover - loop proses
                         ok = knowledge_sync_job(os.environ["WORKER_DATABASE_URL"], publisher)
                         kb_next = None if ok else time.time() + 300
                     now = datetime.now(WIB)
+                    if retention_dsn and time.time() >= deletion_next:
+                        meta_deletion_job(retention_dsn, publisher)
+                        deletion_next = time.time() + 60
                     if retention is not None and retention.due(now):
                         retention.record(now, retention_job(retention_dsn, publisher))
                     if hb is not None:

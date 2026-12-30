@@ -112,3 +112,56 @@ def test_scheduler_tick(db, pg_cluster):
     s.tick(monday + timedelta(minutes=1))
     assert len(calls) == 1                                                   # kurs sekali per hari
     assert [e["kind"] for e in pub.events] == ["weekly_cost"]                # mingguan tidak dobel
+
+
+# ------------------------------------------------------------------ rollover budget bulanan
+def _dec_budgets(db):
+    for scope, rank, lim in [("total", 1, 500000), ("claude", 2, 300000), ("deepseek", 2, 300000),
+                             ("lead_cap", 3, 100000), ("image", 2, 200000)]:
+        db.execute("INSERT INTO budgets (scope, lock_rank, period, limit_idr, spent_idr) VALUES (%s,%s,'2026-12',%s,123)",
+                   (scope, rank, lim))
+
+
+def test_reserve_on_new_month_copies_last_limits(db, as_role):
+    """1 Januari: belum ada baris 2027-01 → reserve membuatnya sendiri (AI tidak putus saat ganti bulan)."""
+    _dec_budgets(db)
+    conn = as_role("app_costgw")
+    jan = datetime(2027, 1, 1, 0, 0, 30, tzinfo=JAKARTA)
+    r = budget.reserve(conn, service="claude", model="m", priority="P0", est_cost_usd=Decimal("0.001"),
+                       fx_rate=Decimal(18000), expires_in=timedelta(minutes=10), now=jan)
+    assert r.id
+    rows = dict(db.execute("SELECT scope, limit_idr FROM budgets WHERE period='2027-01'").fetchall())
+    assert rows == {"total": 500000, "claude": 300000, "deepseek": 300000, "lead_cap": 100000, "image": 200000}
+    assert db.execute("SELECT sum(spent_idr) FROM budgets WHERE period='2027-01'").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM audit_log WHERE action='budget_rollover'").fetchone()[0] == 5
+
+
+def test_rollover_keeps_admin_limit_and_is_idempotent(db, as_role):
+    _dec_budgets(db)
+    db.execute("INSERT INTO budgets (scope, lock_rank, period, limit_idr) VALUES ('total',1,'2027-01',900000)")
+    conn = as_role("app_costgw")
+    created = budget.rollover_period(conn, "2027-01")
+    assert ("total", 500000) not in created and len(created) == 4
+    assert budget.rollover_period(conn, "2027-01") == []
+    assert db.execute("SELECT limit_idr FROM budgets WHERE period='2027-01' AND scope='total'").fetchone()[0] == 900000
+
+
+def test_rollover_without_any_history_still_fails_closed(db, as_role):
+    conn = as_role("app_costgw")
+    with pytest.raises(budget.BudgetNotConfigured):
+        budget.reserve(conn, service="claude", model="m", priority="P1", est_cost_usd=Decimal("0.001"),
+                       fx_rate=Decimal(18000), expires_in=timedelta(minutes=10))
+
+
+def test_scheduler_rollover_notifies_admin_once(db, pg_cluster):
+    _dec_budgets(db)
+    dsn = f"host=127.0.0.1 port={pg_cluster['port']} dbname=ara_test user=app_costgw"
+    pub = ListPublisher()
+    s = Scheduler(dsn, pub, fx_get=lambda url: Resp({"date": "2027-01-01", "rates": {"IDR": 18000}}))
+    jan = datetime(2027, 1, 1, 0, 1, tzinfo=JAKARTA)
+    s.tick(jan)
+    s.tick(jan + timedelta(minutes=1))
+    ev = [e for e in pub.events if e["kind"] == "budget_rollover"]
+    assert len(ev) == 1 and ev[0]["period"] == "2027-01" and len(ev[0]["limits"]) == 5
+    text = format_notification(ev[0])
+    assert "2027-01" in text and "Rp500.000" in text and "/setlimit" in text
