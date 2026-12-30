@@ -14,11 +14,13 @@ export default function DecisionPanel({
   hashPrefix,
   text,
   isReply,
+  isScript = false,
 }: {
   approvalId: number;
   hashPrefix: string;
   text: string;
   isReply: boolean;
+  isScript?: boolean;
 }) {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("idle");
@@ -56,21 +58,26 @@ export default function DecisionPanel({
           <button
             disabled={pending}
             onClick={() => {
-              if (confirm("Setujui? Setelah disetujui, sistem akan memposting/mengirim teks ini.")) {
+              const msg = isScript
+                ? "Setujui naskah ini? Sistem akan MEMBUAT VIDEO (biaya video terpakai)."
+                : "Setujui? Setelah disetujui, sistem akan memposting/mengirim teks ini.";
+              if (confirm(msg)) {
                 run(() => decideAction(approvalId, hashPrefix, "approve", null));
               }
             }}
             className="rounded-md bg-emerald-600 px-3 py-2 font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
           >
-            ✅ Setujui
+            {isScript ? "🎬 Setujui naskah & buat video" : "✅ Setujui"}
           </button>
-          <button
-            disabled={pending}
-            onClick={() => setMode("edit")}
-            className="rounded-md border border-slate-300 px-3 py-2 hover:bg-slate-50 disabled:opacity-60"
-          >
-            📝 Edit &amp; Setujui
-          </button>
+          {!isScript && (
+            <button
+              disabled={pending}
+              onClick={() => setMode("edit")}
+              className="rounded-md border border-slate-300 px-3 py-2 hover:bg-slate-50 disabled:opacity-60"
+            >
+              📝 Edit &amp; Setujui
+            </button>
+          )}
           <button
             disabled={pending}
             onClick={() => setMode("revise")}

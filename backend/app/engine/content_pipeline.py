@@ -22,7 +22,7 @@ from app.core.secrets import get_secret
 
 from . import prompts
 from .knowledge import build_pack, current_version
-from .llm_client import BudgetBlocked, LLMError, LLMReply, LLMUnavailable, parse_json
+from .llm_client import BudgetBlocked, LLMError, LLMReply, LLMUnavailable, MediaUnknown, parse_json
 
 MAX_REWRITES = 2
 MAX_VISION_IMAGES = 5  # foto yang dibaca AI per brief (biaya)
@@ -95,8 +95,11 @@ def _notify(ctx: Ctx, event: dict[str, Any]) -> None:
             pass
 
 
-def start_run(conn: psycopg.Connection, brief_id: int, *, fmt: str = "feed") -> tuple[int, int]:
-    """Buat run + content_item untuk brief (status BRIEF)."""
+def start_run(conn: psycopg.Connection, brief_id: int, *, fmt: str | None = None) -> tuple[int, int]:
+    """Buat run + content_item untuk brief (status BRIEF). Brief /video → format reel."""
+    if fmt is None:
+        kind = conn.execute("SELECT media_kind FROM briefs WHERE id = %s", (brief_id,)).fetchone()[0]
+        fmt = "reel" if kind == "video" else "feed"
     with conn.transaction():
         kv = current_version(conn)
         cid = conn.execute("INSERT INTO content_items (brief_id, format, knowledge_version, status) "
@@ -122,15 +125,15 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
         (run_id,)).fetchone()
     brief_id, fmt = conn.execute("SELECT brief_id, format FROM content_items WHERE id = %s", (cid,)).fetchone()
     brand_id, brief, images, read_images, media_kind = _brief_text(conn, brief_id)
-    ai_image = media_kind == "image"
+    ai_image, ai_video = media_kind == "image", media_kind == "video"
     name, voice, banned = _brand(conn, brand_id)
-    templates = (("analis", prompts.ANALIS),
-                 ("penulis", prompts.PENULIS + (prompts.PENULIS_GAMBAR if ai_image else "")),
-                 ("qa", prompts.QA + (prompts.QA_GAMBAR if ai_image else "")))
+    extra_pen = prompts.PENULIS_GAMBAR if ai_image else prompts.PENULIS_VIDEO if ai_video else ""
+    extra_qa = prompts.QA_GAMBAR if ai_image else prompts.QA_VIDEO if ai_video else ""
+    templates = (("analis", prompts.ANALIS), ("penulis", prompts.PENULIS + extra_pen), ("qa", prompts.QA + extra_qa))
     sys_ = {k: prompts.system(t, brand=name, voice=voice, banned=banned, knowledge=ctx.knowledge)
             for k, t in templates}
     step = blocked_step if status == "BLOCKED_BUDGET" else status
-    if step in ("AWAITING_APPROVAL", "FAILED", "PUBLISHED", "REJECTED"):
+    if step in ("AWAITING_APPROVAL", "SCRIPT_APPROVAL", "FAILED", "PUBLISHED", "REJECTED"):
         return step
 
     def prev(role: str) -> dict | None:
@@ -171,6 +174,8 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
         else:
             names_seen, photo_flags = [], []
 
+        if step == "VIDEO_GENERATING":   # lanjutan setelah BLOCKED_BUDGET: naskah sudah disetujui
+            return submit_video(ctx, run_id, cid)
         if step == "IMAGE_GENERATING":   # lanjutan (mis. setelah BLOCKED_BUDGET): teks sudah lolos QA
             draft = prev("penulis") or {}
             caption = str(draft.get("caption", "")).strip()
@@ -213,15 +218,22 @@ def resume_run(ctx: Ctx, run_id: int) -> str:
             image_prompt = str(draft.get("image_prompt", "")).strip() if ai_image else ""
             if ai_image and len(image_prompt) < 20:
                 local.append("image_prompt kosong/terlalu pendek: tulis deskripsi visual 40–120 kata")
+            if ai_video:
+                local += _video_checks(draft)
             _set_status(conn, run_id, cid, "TEXT_QA", blocked_step=None)
             qa_user = f"BRIEF:\n{brief}\n\nCAPTION:\n{caption}\n\nHASHTAG: {' '.join(tags)}"
             if ai_image:
                 qa_user += f"\n\nIMAGE PROMPT:\n{image_prompt}"
+            if ai_video:
+                qa_user += (f"\n\nSCRIPT ({draft.get('seconds')} detik):\n{draft.get('script', '')}"
+                            f"\n\nVIDEO PROMPT:\n{draft.get('video_prompt', '')}")
             verdict = _step(ctx, run_id, cid, "qa", sys_["qa"], qa_user)
             issues = [str(i) for i in verdict.get("issues", [])] + local
             if verdict.get("pass") is True and not local:
                 if ai_image:
                     return _generate_image(ctx, run_id, cid, fmt, caption, tags, draft, photo_flags)
+                if ai_video:
+                    return _await_script_approval(ctx, run_id, cid, caption, tags, draft)
                 return _await_approval(ctx, run_id, cid, fmt, caption, tags, images, photo_flags)
             draft = None
             if rewrites > MAX_REWRITES:
@@ -282,6 +294,159 @@ def _local_checks(caption: str, tags: list[str], banned: list[str]) -> list[str]
     low = caption.lower()
     issues += [f"mengandung klaim terlarang: {b}" for b in banned if b and b.lower() in low]
     return issues
+
+
+# ------------------------------------------------------------------ video Reels (MEDIA_ARCHITECTURE §6)
+MAX_SCRIPT_WORDS = 75
+VIDEO_ATTEMPTS = 2          # 1x ulang bila provider gagal (approval naskah tetap berlaku)
+
+
+def _norm(t: str) -> str:
+    import re
+    return re.sub(r"[^a-z0-9]+", " ", t.lower()).strip()
+
+
+def _video_checks(draft: dict) -> list[str]:
+    """Pengaman deterministik naskah & prompt video (di samping QA LLM)."""
+    issues = []
+    script = str(draft.get("script", "")).strip()
+    prompt = str(draft.get("video_prompt", "")).strip()
+    try:
+        seconds = int(draft.get("seconds") or 0)
+    except (TypeError, ValueError):
+        seconds = 0
+    if not script:
+        issues.append("script (ucapan presenter) kosong")
+    elif len(script.split()) > MAX_SCRIPT_WORDS:
+        issues.append(f"script {len(script.split())} kata, maksimal {MAX_SCRIPT_WORDS} (±30 detik)")
+    if not 10 <= seconds <= 30:
+        issues.append("seconds harus bilangan bulat 10–30")
+    if len(prompt) < 40:
+        issues.append("video_prompt kosong/terlalu pendek: 60–150 kata")
+    elif script and _norm(script) not in _norm(prompt):
+        issues.append("ucapan di video_prompt harus PERSIS sama dengan script")
+    return issues
+
+
+def _await_script_approval(ctx: Ctx, run_id: int, cid: int, caption: str, tags: list[str], draft: dict) -> str:
+    """SCRIPT_APPROVAL: naskah disetujui manusia DULU sebelum video (mahal) dibuat (§4.3, keputusan user 2026-12-30)."""
+    import hashlib
+    conn = ctx.conn
+    script = str(draft["script"]).strip()
+    payload = {"action": "video_script", "content_id": cid, "text": script, "seconds": int(draft["seconds"]),
+               "video_prompt": str(draft["video_prompt"]).strip(), "caption": caption, "hashtags": tags}
+    with conn.transaction():
+        conn.execute("UPDATE content_items SET caption = %s, hashtags = %s, script = %s, script_hash = %s "
+                     "WHERE id = %s", (caption, tags, script, hashlib.sha256(script.encode()).hexdigest(), cid))
+        kv = conn.execute("SELECT knowledge_version FROM content_items WHERE id = %s", (cid,)).fetchone()[0]
+        aid = conn.execute(
+            "INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, knowledge_version, risk_flags, "
+            "status, expires_at) VALUES ('script', %s, %s, %s, %s, '{video_ai}', 'PENDING', now() + %s) RETURNING id",
+            (cid, json.dumps(payload, ensure_ascii=False), payload_hash(payload, ctx.hmac_key), kv,
+             APPROVAL_TTL)).fetchone()[0]
+        _set_status(conn, run_id, cid, "SCRIPT_APPROVAL")
+    _notify(ctx, {"kind": "approval_request", "audience": "approver", "approval_id": aid, "subject_type": "script",
+                  "content_id": cid})
+    return "SCRIPT_APPROVAL"
+
+
+def _approved_script(ctx: Ctx, cid: int) -> dict:
+    from ara_common import verify_payload_hash
+    row = ctx.conn.execute("SELECT payload_json, payload_hash FROM approvals WHERE subject_type = 'script' "
+                           "AND subject_id = %s AND status = 'APPROVED' ORDER BY id DESC LIMIT 1", (cid,)).fetchone()
+    if row is None or not verify_payload_hash(row[0], row[1], ctx.hmac_key):
+        raise LLMError("naskah video yang disetujui tidak ditemukan / hash tidak cocok")
+    return row[0]
+
+
+def submit_video(ctx: Ctx, run_id: int, cid: int) -> str:
+    """VIDEO_GENERATING: kirim ke cost-gateway (Seedance). Hanya dari naskah yang DISETUJUI (hash diverifikasi).
+    Submit tidak pasti (timeout) → FAILED + cek manual; TIDAK diulang otomatis (Seedance tanpa idempotency)."""
+    conn = ctx.conn
+    spec = _approved_script(ctx, cid)
+    attempt = conn.execute("SELECT count(*) FROM run_steps WHERE run_id = %s AND agent_role = 'video'",
+                           (run_id,)).fetchone()[0] + 1
+    if attempt > VIDEO_ATTEMPTS:
+        raise LLMError(f"video gagal dibuat setelah {VIDEO_ATTEMPTS} percobaan")
+    _set_status(conn, run_id, cid, "VIDEO_GENERATING", blocked_step=None)
+    try:
+        out = ctx.llm.video_submit(spec["video_prompt"], seconds=int(spec["seconds"]), content_id=cid, run_id=run_id)
+    except MediaUnknown as e:
+        conn.execute("INSERT INTO run_steps (run_id, agent_role, status, error, finished_at) "
+                     "VALUES (%s, 'video', 'failed', %s, now())", (run_id, str(e)[:500]))
+        _set_status(conn, run_id, cid, "FAILED", finished_at=_now(conn))
+        _notify(ctx, {"kind": "content_failed", "audience": "admin", "run_id": run_id, "content_id": cid,
+                      "reason": "status submit video TIDAK PASTI (timeout) — cek tagihan/dashboard BytePlus; "
+                                "tidak dikirim ulang otomatis supaya tidak bayar dua kali", "issues": []})
+        return "FAILED"
+    conn.execute("INSERT INTO run_steps (run_id, agent_role, status, input_json, output_json) "
+                 "VALUES (%s, 'video', 'running', %s, %s)",
+                 (run_id, json.dumps({"seconds": spec["seconds"], "attempt": attempt}),
+                  json.dumps({"job_id": out["job_id"], "attempt": attempt})))
+    return "VIDEO_GENERATING"
+
+
+def advance_video(ctx: Ctx, run_id: int) -> str:
+    """Dipanggil worker tiap tick untuk run VIDEO_GENERATING: poll → simpan → compose → approval akhir."""
+    from . import video_compose
+    conn = ctx.conn
+    cid = conn.execute("SELECT ref_id FROM pipeline_runs WHERE id = %s", (run_id,)).fetchone()[0]
+    step = conn.execute("SELECT id, output_json FROM run_steps WHERE run_id = %s AND agent_role = 'video' "
+                        "AND status = 'running' ORDER BY id DESC LIMIT 1", (run_id,)).fetchone()
+    if step is None:   # belum pernah submit (mis. lanjutan dari BLOCKED_BUDGET)
+        return resume_run(ctx, run_id)
+    sid, info = step
+    try:
+        out = ctx.llm.video_poll(int(info["job_id"]))
+    except LLMUnavailable:
+        return "VIDEO_GENERATING"    # cost-gateway/provider sibuk: coba lagi tick berikutnya
+    except LLMError as e:
+        out = {"status": "FAILED", "error": str(e)[:200]}
+    if out.get("status") in ("RUNNING", "SUBMITTED"):
+        return "VIDEO_GENERATING"
+    if out.get("status") != "SUCCEEDED":
+        conn.execute("UPDATE run_steps SET status = 'failed', error = %s, finished_at = now() WHERE id = %s",
+                     (str(out.get("error") or out.get("status"))[:500], sid))
+        try:
+            return resume_run(ctx, run_id)   # VIDEO_GENERATING → submit ulang (maks VIDEO_ATTEMPTS)
+        except LLMError as e:
+            _set_status(conn, run_id, cid, "FAILED", finished_at=_now(conn))
+            _notify(ctx, {"kind": "content_failed", "audience": "admin", "run_id": run_id, "content_id": cid,
+                          "reason": str(e)[:200], "issues": [str(out.get("error") or "")[:200]]})
+            return "FAILED"
+    raw = _video_bytes(out)
+    try:
+        final, note = video_compose.compose(raw)
+    except video_compose.ComposeError as e:
+        conn.execute("UPDATE run_steps SET status = 'failed', error = %s, finished_at = now() WHERE id = %s",
+                     (str(e)[:500], sid))
+        _set_status(conn, run_id, cid, "FAILED", finished_at=_now(conn))
+        _notify(ctx, {"kind": "content_failed", "audience": "admin", "run_id": run_id, "content_id": cid,
+                      "reason": f"compose video gagal: {str(e)[:150]}", "issues": []})
+        return "FAILED"
+    if ctx.media is None:
+        from app.core.media import media_store_from_env
+        ctx.media = media_store_from_env()
+    _set_status(conn, run_id, cid, "COMPOSING", blocked_step=None)
+    key = ctx.media.put_bytes(final)
+    conn.execute("UPDATE media_jobs SET result_keys = %s WHERE id = %s", ([key], int(info["job_id"])))
+    conn.execute("UPDATE run_steps SET status = 'done', output_json = output_json || %s, finished_at = now() "
+                 "WHERE id = %s", (json.dumps({"key": key, "compose": note}), sid))
+    conn.execute("UPDATE content_items SET video_asset_id = %s WHERE id = %s", (key, cid))
+    caption, tags = conn.execute("SELECT caption, hashtags FROM content_items WHERE id = %s", (cid,)).fetchone()
+    return _await_approval(ctx, run_id, cid, "reel", caption or "", list(tags or []), [key], ["video_ai"])
+
+
+def _video_bytes(out: dict) -> bytes:
+    if out.get("video_b64"):
+        return base64.b64decode(out["video_b64"])
+    url = out.get("video_url")
+    if not url:
+        raise LLMError("video selesai tanpa file/URL")
+    import httpx
+    r = httpx.get(url, timeout=300, follow_redirects=True)   # URL provider kedaluwarsa 24 jam → salin segera
+    r.raise_for_status()
+    return r.content
 
 
 IMAGE_SIZE = "1080x1350"   # feed portrait 4:5

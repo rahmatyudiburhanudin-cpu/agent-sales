@@ -352,3 +352,37 @@ def test_fake_media_never_published(env):
     g = FakeGraph()
     out = run(env, aid, g)
     assert out == {"state": "FAILED", "error": "FAKE_ASSET"} and g.calls == []
+
+
+class ReelGraph(FakeGraph):
+    def create_reel_container(self, ig_user_id, video_url, caption):
+        self.calls.append(("reel", video_url, caption))
+        return "reel1"
+
+
+def _reel_approval(env, data):
+    key = env["store"].put_bytes(data)
+    payload = {"action": "publish_post", "ig_account_id": IG_USER, "format": "reel", "text": "Reels ARA",
+               "asset_keys": [key], "target": None}
+    w = env["as_role"]("app_worker")
+    aid = w.execute("INSERT INTO approvals (subject_type, subject_id, payload_json, payload_hash, knowledge_version, "
+                    "status, expires_at) VALUES ('content', 1, %s, %s, 1, 'PENDING', now() + interval '1 day') "
+                    "RETURNING id", (json.dumps(payload), payload_hash(payload, KEY))).fetchone()[0]
+    env["as_role"]("app_api").execute("UPDATE approvals SET status='APPROVED', decided_by=%s WHERE id=%s",
+                                      (env["seed"]["approver"], aid))
+    return aid, key
+
+
+def test_reel_published_with_reels_container(env):
+    aid, key = _reel_approval(env, b"\x00\x00\x00\x18ftypmp42" + b"REAL-VIDEO-BYTES")
+    g = ReelGraph(statuses=["IN_PROGRESS", "FINISHED"])
+    assert run(env, aid, g)["state"] == "CONTAINER_CREATED"        # Reels butuh waktu diproses Instagram
+    out = run(env, aid, g)
+    assert out == {"state": "PUBLISHED", "ig_media_id": "media-999"}
+    assert ("reel", f"https://bucket.example/{key}?exp=7200", "Reels ARA") in g.calls and g.count("publish") == 1
+
+
+def test_reel_requires_single_mp4(env):
+    aid, _key = _reel_approval(env, PNG + b"x" * 8)
+    out = run(env, aid, ReelGraph())
+    assert out == {"state": "FAILED", "error": "BAD_REEL"}

@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .formatting import not_registered
+from .formatting import not_registered, rupiah
 
 if TYPE_CHECKING:
     from .main import ApiClient
@@ -36,6 +36,7 @@ RISK_LABEL = {
     "mode_tes": "🧪 MODE TES: draf dibuat model koma (bukan Claude). Hanya untuk akun tim — jangan untuk customer asli.",
     "foto_nama_terlihat": "⚠️ Foto memperlihatkan NAMA ORANG — blur/crop sebelum diposting (caption sudah disamarkan).",
     "foto_data_internal": "⚠️ Foto memperlihatkan DATA INTERNAL (angka bisnis/staf) — blur/crop atau pakai data demo.",
+    "video_ai": "🎬 Video dengan presenter AI — tonton dulu: cek ucapan, angka, dan logo sebelum menyetujui.",
     "gambar_ai": "🎨 Gambar dibuat AI — periksa teks/logo/wajah yang aneh sebelum menyetujui; label AI dipasang di Instagram.",
 }
 STATUS_LABEL = {"APPROVED": "✅ Disetujui", "REJECTED": "❌ Ditolak", "REVISION": "✏️ Diminta revisi",
@@ -68,7 +69,16 @@ def _reply_text(v: dict[str, Any], exp: datetime) -> str:
 def approval_message(v: dict[str, Any]) -> tuple[str, Rows | None]:
     p = v["payload"]
     exp = datetime.fromisoformat(v["expires_at"]).astimezone(ZoneInfo("Asia/Jakarta"))
-    if v.get("subject_type") == "reply":
+    if v.get("subject_type") == "script":
+        est = v.get("video_estimate") or {}
+        cost = f"±{rupiah(est['est_cost_idr'])}" if est.get("est_cost_idr") else "(tarif video belum diisi)"
+        text = (f"🎬 Naskah video Reels — konten #{v['subject_id']} (approval #{v['id']})\n\n"
+                f"🗣 Ucapan presenter AI (±{p.get('seconds', '?')} detik):\n{p.get('text') or ''}\n\n"
+                f"📝 Caption:\n{p.get('caption') or ''}\n\n"
+                f"💰 Estimasi biaya video: {cost} (budget Video)\n"
+                f"Berlaku s/d {exp:%d-%m-%Y %H:%M} WIB\n"
+                "Setujui = sistem MEMBUAT VIDEO (biaya terpakai). Video jadi akan dikirim lagi untuk approval akhir.")
+    elif v.get("subject_type") == "reply":
         text = _reply_text(v, exp)
     else:
         head = f"📝 Konten #{v['subject_id']} menunggu persetujuan (approval #{v['id']})"
@@ -91,6 +101,9 @@ def approval_message(v: dict[str, Any]) -> tuple[str, Rows | None]:
                       [("📝 Edit & Setujui", f"apv|{i}|edit|{h}"), ("❌ Tolak", f"apv|{i}|no|{h}")]]
     if ap.get("held"):
         text += "\n\n✋ Diambil alih manusia — autopilot tidak mengirim draf ini."
+    if v.get("subject_type") == "script":   # naskah terikat ke prompt video → tanpa Edit manual (pakai Revisi AI)
+        return text, [[("🎬 Buat video", f"apv|{i}|ok|{h}"), ("✏️ Revisi (AI)", f"apv|{i}|rev|{h}")],
+                      [("❌ Tolak", f"apv|{i}|no|{h}")]]
     return text, [[("✅ Setujui", f"apv|{i}|ok|{h}"), ("✏️ Revisi (AI)", f"apv|{i}|rev|{h}")],
                   [("📝 Edit & Setujui", f"apv|{i}|edit|{h}"), ("❌ Tolak", f"apv|{i}|no|{h}")]]
 
@@ -177,6 +190,9 @@ async def handle_callback(api: "ApiClient", tg: int, data: str, user_data: dict,
         if v["status"] != "PENDING" or action == "view":
             return approval_message(v)
         text, rows = approval_message(v)
+        if action == "ok" and v.get("subject_type") == "script":
+            return (f"{text}\n\nYakin SETUJUI naskah ini? Sistem akan MEMBUAT VIDEO (biaya video terpakai).",
+                    [[("🎬 Ya, buat video", f"apd|{aid}|approve|{h}"), ("⬅️ Kembali", f"apv|{aid}|view|{h}")]])
         if action == "ok":
             return (f"{text}\n\nYakin SETUJUI konten ini? Setelah disetujui, konten masuk antrean posting.",
                     [[("✅ Ya, setujui", f"apd|{aid}|approve|{h}"), ("⬅️ Kembali", f"apv|{aid}|view|{h}")]])

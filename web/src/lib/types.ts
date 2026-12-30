@@ -41,6 +41,7 @@ export type ApprovalDetail = {
   note: string | null;
   edited_by_human: boolean;
   supersedes_approval_id: number | null;
+  video_estimate?: { seconds: number; est_cost_idr: number } | null;
   context?: {
     lead_id: number;
     username: string | null;

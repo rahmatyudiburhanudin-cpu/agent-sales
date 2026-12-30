@@ -74,3 +74,24 @@ QA_GAMBAR = """
 
 Periksa juga IMAGE PROMPT (instruksi generator gambar): tolak bila meminta teks/angka/harga/logo di dalam gambar,
 wajah tokoh nyata/selebriti, logo/merek pihak lain, konten tidak pantas, atau tidak sesuai pesan caption."""
+
+
+# ------------------------------------------------------------------ konten video Reels (/video) — MEDIA_ARCHITECTURE §6
+PENULIS_VIDEO = """
+
+KONTEN INI ADALAH VIDEO REELS dengan PRESENTER AI (karakter AI, BUKAN orang nyata) yang berbicara bahasa Indonesia.
+Selain caption, tulis:
+- "script": ucapan presenter (bahasa Indonesia lisan, ramah, jelas), 10–30 detik (±2,5 kata per detik; maks 75 kata).
+  Hook di kalimat pertama, satu pesan utama, CTA di akhir. Angka/harga HANYA dari knowledge (persis).
+- "seconds": durasi video (bilangan bulat 10–30) sesuai panjang script.
+- "video_prompt": instruksi generator video (bahasa Inggris, 60–150 kata): karakter presenter AI yang konsisten
+  (mis. "a friendly Indonesian AI presenter in a modern office, business casual"), latar, gerak kamera sederhana,
+  rasio 9:16, lalu tulis ucapan PERSIS sama dengan script dalam tanda kutip: speaks in Indonesian: "...".
+Aturan video_prompt: JANGAN teks/angka/logo tertulis di layar; JANGAN wajah tokoh nyata/selebriti; JANGAN merek lain.
+Format JSON: {{"caption": "...", "hashtags": ["#..."], "script": "...", "seconds": 20, "video_prompt": "..."}}"""
+
+QA_VIDEO = """
+
+Periksa juga SCRIPT (ucapan presenter) dan VIDEO PROMPT: tolak bila script memuat fakta/angka/harga di luar knowledge,
+klaim terlarang, atau lebih dari 75 kata; bila VIDEO PROMPT meminta teks/logo/angka di layar, wajah tokoh nyata,
+merek lain, atau ucapannya TIDAK sama dengan script."""

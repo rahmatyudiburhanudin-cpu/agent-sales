@@ -15,9 +15,10 @@ import re
 from pathlib import Path
 from typing import Protocol
 
-EXT = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
-KEY_RE = re.compile(r"^media/[0-9a-f]{64}\.(jpg|png|webp)$")
+EXT = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "video/mp4": "mp4"}
+KEY_RE = re.compile(r"^media/[0-9a-f]{64}\.(jpg|png|webp|mp4)$")
 MAX_BYTES = 10 * 1024 * 1024  # 10 MB per gambar (feed IG)
+MAX_VIDEO_BYTES = 200 * 1024 * 1024  # video Reels hasil generate (30 dtk 1080p ≈ 10–40 MB)
 
 
 class MediaError(ValueError):
@@ -32,15 +33,17 @@ def sniff_type(data: bytes) -> str | None:
         return "image/png"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
+    if data[4:8] == b"ftyp":
+        return "video/mp4"
     return None
 
 
 def key_for(data: bytes) -> str:
     ctype = sniff_type(data)
     if ctype is None:
-        raise MediaError("format gambar tidak didukung (hanya JPEG/PNG/WebP)")
-    if len(data) > MAX_BYTES:
-        raise MediaError("gambar lebih dari 10 MB")
+        raise MediaError("format tidak didukung (JPEG/PNG/WebP, atau MP4 untuk video)")
+    if len(data) > (MAX_VIDEO_BYTES if ctype == "video/mp4" else MAX_BYTES):
+        raise MediaError("file terlalu besar (gambar maks 10 MB, video maks 200 MB)")
     return f"media/{hashlib.sha256(data).hexdigest()}.{EXT[ctype]}"
 
 

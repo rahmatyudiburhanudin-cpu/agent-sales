@@ -27,7 +27,7 @@ from ara_common import payload_hash, verify_payload_hash
 from pydantic import BaseModel, Field
 
 from app.core.db import pooled
-from app.core.media import MediaError, media_store_from_env
+from app.core.media import MediaError, media_store_from_env, sniff_type
 from app.core.secrets import get_secret
 
 from .cost_summary import cost_summary
@@ -212,6 +212,8 @@ def telegram_brief(body: BriefBody) -> dict[str, Any]:
         for b64 in body.images_b64:
             try:
                 data = base64.b64decode(b64, validate=True)
+                if not (sniff_type(data) or "").startswith("image/"):   # lampiran brief hanya foto
+                    raise MediaError("lampiran brief harus gambar (JPEG/PNG/WebP)")
                 key = store.put_bytes(data)
             except (ValueError, MediaError) as e:
                 raise HTTPException(status_code=422, detail={"error": "BAD_IMAGE", "detail": str(e)[:120]})
@@ -236,13 +238,14 @@ def telegram_approval_images(approval_id: int, telegram_user_id: int = Query(...
         raise HTTPException(status_code=404, detail={"error": "NOT_FOUND"})
     keys = list(row[0].get("asset_keys") or [])[:10]
     store = media_store_from_env() if keys else None
-    out = []
+    out, videos = [], []
     for k in keys:
         try:
-            out.append(base64.b64encode(store.get_bytes(k)).decode())
-        except Exception:  # noqa: BLE001 — satu gambar hilang tidak menggagalkan pratinjau
+            data = base64.b64encode(store.get_bytes(k)).decode()
+        except Exception:  # noqa: BLE001 — satu file hilang tidak menggagalkan pratinjau
             continue
-    return {"images_b64": out, "missing": len(keys) - len(out)}
+        (videos if k.endswith(".mp4") else out).append(data)
+    return {"images_b64": out, "videos_b64": videos, "missing": len(keys) - len(out) - len(videos)}
 
 
 def _approval_view(row) -> dict[str, Any]:
@@ -279,8 +282,24 @@ def telegram_approval(approval_id: int, telegram_user_id: int = Query(...)) -> d
     return view
 
 
+def attach_script_estimate(conn, view: dict[str, Any]) -> None:
+    """Naskah video: estimasi biaya video (detik × 21.600 token × tarif Seedance termahal × kurs × 1,03)."""
+    if view["subject_type"] != "script":
+        return
+    seconds = int(view["payload"].get("seconds") or 0)
+    rate = conn.execute("SELECT max(price_usd) FROM price_rates WHERE service = 'seedance' AND unit = 'video_token' "
+                        "AND effective_from <= now() AND (effective_to IS NULL OR effective_to > now())").fetchone()[0]
+    fx = conn.execute("SELECT usd_idr FROM fx_rates ORDER BY date DESC LIMIT 1").fetchone()
+    if rate is None or fx is None or seconds <= 0:
+        view["video_estimate"] = None
+        return
+    usd = Decimal(seconds * 21_600) * Decimal(rate) / Decimal(1_000_000)
+    view["video_estimate"] = {"seconds": seconds, "est_cost_idr": int((usd * Decimal(fx[0]) * Decimal("1.03")).to_integral_value(rounding="ROUND_CEILING"))}
+
+
 def attach_reply_context(conn, view: dict[str, Any]) -> None:
-    """Balasan lead: konteks percakapan untuk approver + status autopilot."""
+    """Balasan lead: konteks percakapan untuk approver + status autopilot. Naskah video: estimasi biaya."""
+    attach_script_estimate(conn, view)
     if view["subject_type"] != "reply":
         return
     lead = conn.execute("SELECT lead_id FROM pipeline_runs WHERE id = %s", (view["subject_id"],)).fetchone()

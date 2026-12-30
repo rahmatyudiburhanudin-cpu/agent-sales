@@ -26,6 +26,7 @@ COMMANDS = [  # untuk tombol "Menu" bawaan Telegram (set_my_commands)
     ("menu", "Buka menu bertombol"),
     ("brief", "Minta AI membuat konten, mis. /brief promosi website UMKM"),
     ("gambar", "Konten + gambar dibuat AI, mis. /gambar promosi aplikasi kasir"),
+    ("video", "Video Reels presenter AI (naskah disetujui dulu), mis. /video kenalkan jasa aplikasi"),
     ("hapus", "Batalkan posting terjadwal / hapus postingan, mis. /hapus 12"),
     ("cost", "Pemakaian & sisa budget AI bulan ini"),
     ("setlimit", "Ubah limit budget (admin), mis. /setlimit total 500rb"),
@@ -47,6 +48,11 @@ Jangan kirim foto berisi data customer. Foto ikut dipratinjau saat approval.
 🎨 Konten + gambar AI  (/gambar, alias /image)
 Ketik /gambar diikuti isi brief: AI menulis caption DAN membuat gambarnya. Pratinjau gambar dikirim bersama draf.
 Biaya gambar masuk budget Gambar (lihat /cost).
+
+🎬 Video Reels presenter AI  (/video)
+Ketik /video diikuti isi brief. Alurnya: AI menulis naskah + caption → kamu SETUJUI NASKAH dulu (tombol "Buat video",
+tampil estimasi biaya) → video dibuat (±2–10 menit) → pratinjau video dikirim untuk approval akhir → posting Reels.
+Biaya video masuk budget Video.
 Tim AI bekerja berurutan: Analis (menentukan sudut konten) → Penulis (caption + hashtag) → QA (cek fakta,
 klaim terlarang, CTA; maks. 2x perbaikan). Draf lalu dikirim ke sini dengan tombol:
 • ✅ Setujui — konten masuk antrean posting (posting ke Instagram aktif setelah integrasi Meta)

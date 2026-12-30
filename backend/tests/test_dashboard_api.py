@@ -286,3 +286,15 @@ def test_media_preview_endpoint(env, tmp_path, monkeypatch):
     missing = "media/" + "0" * 64 + ".png"
     assert env["api"].get("/v1/media", params={"key": missing}, headers=hdr(env, "viewer")).status_code == 404
     assert env["api"].get("/v1/media", params={"key": key}).status_code == 401
+
+
+def test_script_approval_has_video_estimate(env):
+    db = env["db"]
+    db.execute("INSERT INTO fx_rates (date, usd_idr) VALUES (current_date, 18420)")
+    db.execute("INSERT INTO price_rates (service, model, unit, unit_basis, price_usd, effective_from) "
+               "VALUES ('seedance','fake-video','video_token','per_1m',2.50, now() - interval '1 day')")
+    aid, _hp = pending(env, subject_type="script", text="naskah presenter")
+    bypass(env, "UPDATE approvals SET payload_json = payload_json || '{\"seconds\": 10}' WHERE id=%s", aid)
+    d = env["api"].get(f"/v1/approvals/{aid}", headers=hdr(env, "viewer")).json()
+    # 10 dtk × 21.600 token × $2,5/1M = $0,54 × 18420 × 1,03 = 10.245,2 → 10.246
+    assert d["video_estimate"] == {"seconds": 10, "est_cost_idr": 10246}

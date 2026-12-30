@@ -127,7 +127,11 @@ def publish_approval(conn: psycopg.Connection, approval_id: int, *, media: Any, 
                 _set(conn, job_id, send_state="QUOTA_WAIT", last_error=f"kuota {used}/{total}")
                 return {"state": "QUOTA_WAIT"}
             urls = [media.presign_get(k, PRESIGN_S) for k in keys]
-            if len(urls) == 1:
+            if payload.get("format") == "reel":
+                if len(keys) != 1 or not keys[0].endswith(".mp4"):
+                    return _fail(conn, job_id, "BAD_REEL", "Reels butuh tepat satu file MP4")
+                container_id = graph.create_reel_container(ig_user, urls[0], caption)
+            elif len(urls) == 1:
                 container_id = graph.create_image_container(ig_user, urls[0], caption)
             else:
                 children = [graph.create_image_container(ig_user, u, None, carousel_item=True) for u in urls[:10]]

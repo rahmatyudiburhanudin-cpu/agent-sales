@@ -94,9 +94,14 @@ class ApiClient:
             "read_images": read_images, "media_kind": media_kind})
 
     async def approval_images(self, telegram_user_id: int, approval_id: int) -> list[bytes]:
+        return (await self.approval_media(telegram_user_id, approval_id))[0]
+
+    async def approval_media(self, telegram_user_id: int, approval_id: int) -> tuple[list[bytes], list[bytes]]:
+        """(gambar, video) untuk pratinjau approval."""
         import base64
         d = await self._get(f"/internal/telegram/approval/{approval_id}/images", telegram_user_id)
-        return [base64.b64decode(x) for x in d.get("images_b64", [])]
+        return ([base64.b64decode(x) for x in d.get("images_b64", [])],
+                [base64.b64decode(x) for x in d.get("videos_b64", [])])
 
     async def approval(self, telegram_user_id: int, approval_id: int) -> dict:
         return await self._get(f"/internal/telegram/approval/{approval_id}", telegram_user_id)
@@ -223,12 +228,17 @@ BRIEF_HELP = ("Format: /brief <isi brief>\n"
 GAMBAR_HELP = ("Format: /gambar <isi brief>  (alias /image)\n"
                "AI menulis caption DAN membuat gambarnya (tanpa perlu kirim foto).\n"
                "Contoh: /gambar Promosi aplikasi kasir untuk UMKM kuliner, suasana warung modern")
-BRIEF_HELP_BY_KIND = {"none": BRIEF_HELP, "image": GAMBAR_HELP}
+VIDEO_HELP = ("Format: /video <isi brief>\n"
+              "AI menulis NASKAH presenter AI + caption → kamu setujui naskah dulu → video dibuat → approval akhir.\n"
+              "Contoh: /video Kenalkan jasa pembuatan aplikasi mobile untuk UMKM, ajak konsultasi gratis")
+BRIEF_HELP_BY_KIND = {"none": BRIEF_HELP, "image": GAMBAR_HELP, "video": VIDEO_HELP}
 BRIEF_ACCEPTED = {
     "none": ("📥 Brief #{id} diterima. AI (Analis → Penulis → QA) sedang menyusun konten; "
              "draf akan muncul di sini untuk disetujui (±1–3 menit)."),
     "image": ("🎨 Brief #{id} diterima. AI menyusun caption lalu MEMBUAT GAMBAR; draf + pratinjau gambar akan "
               "muncul di sini untuk disetujui (±1–3 menit). Biaya gambar masuk budget Gambar (/cost)."),
+    "video": ("🎬 Brief #{id} diterima. AI menyusun NASKAH video + caption; naskah dikirim ke sini untuk disetujui "
+              "DULU (belum ada biaya video). Setelah disetujui, video dibuat (±2–10 menit) lalu dikirim untuk approval akhir."),
 }
 
 
@@ -261,9 +271,12 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
                     view = await api.approval(chat_id, ev["approval_id"])
                     if view["payload"].get("asset_keys"):
                         try:
-                            imgs = await api.approval_images(chat_id, ev["approval_id"])
+                            imgs, vids = await api.approval_media(chat_id, ev["approval_id"])
                             if imgs:
                                 await app.bot.send_media_group(chat_id, [InputMediaPhoto(b) for b in imgs])
+                            for v in vids:   # pratinjau video Reels (Bot API maks 50 MB)
+                                await app.bot.send_video(chat_id, v, supports_streaming=True,
+                                                         caption="🎬 Pratinjau video — tonton sebelum menyetujui")
                         except Exception as e:  # noqa: BLE001 — pratinjau gagal tidak menahan approval
                             log.warning("pratinjau foto gagal: %s", type(e).__name__)
                     return approval_message(view)
@@ -360,6 +373,9 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
 
     async def gambar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _brief(update, context, "image")
+
+    async def video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await _brief(update, context, "video")
 
     async def approval_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         from .approval import handle_callback as approval_callback
@@ -467,6 +483,7 @@ def build_app(token: str, api: ApiClient, redis_url: str | None = None) -> Appli
     application.add_handler(CommandHandler("topup", admin_cmd(topup_cmd), filters=private))
     application.add_handler(CommandHandler("brief", brief, filters=private))
     application.add_handler(CommandHandler(["gambar", "image"], gambar, filters=private))
+    application.add_handler(CommandHandler("video", video, filters=private))
     application.add_handler(CommandHandler("batal", cancel, filters=private))
     application.add_handler(CommandHandler("hapus", hapus, filters=private))
     application.add_handler(CallbackQueryHandler(content_button, pattern=r"^cnt\|"))

@@ -6,7 +6,7 @@ import type { ContentItem, Page } from "@/lib/types";
 import ContentActions from "./content-actions";
 
 // Urutan tab mengikuti alur konten; status lain yang muncul di data tetap ditampilkan di belakang.
-const ORDER = ["AWAITING_APPROVAL", "SCHEDULED", "PUBLISHING", "PUBLISHED", "DELETING", "DELETED", "CANCELLED", "PUBLISH_FAILED", "STALE", "REJECTED"];
+const ORDER = ["SCRIPT_APPROVAL", "VIDEO_GENERATING", "AWAITING_APPROVAL", "SCHEDULED", "PUBLISHING", "PUBLISHED", "DELETING", "DELETED", "CANCELLED", "PUBLISH_FAILED", "STALE", "REJECTED"];
 const SAFE = /^[A-Z_]{2,32}$/;
 
 export default async function ContentPage({
@@ -62,6 +62,7 @@ export default async function ContentPage({
                     <span className="capitalize">{c.format}</span>
                     <span className={badge(c.status)}>{label(CONTENT_LABEL, c.status)}</span>
                     {c.media_kind === "image" && <span className="text-violet-700">gambar AI</span>}
+                    {c.media_kind === "video" && <span className="text-violet-700">video AI</span>}
                     {c.images > 0 && <span>{c.images} gambar</span>}
                     {c.ig_media_id && <span className="text-emerald-700">terbit di Instagram</span>}
                     <span className="ml-auto">
@@ -80,16 +81,26 @@ export default async function ContentPage({
                   {c.hashtags.length > 0 && <p className="mt-2 break-words text-sm text-sky-700">{c.hashtags.join(" ")}</p>}
                   {c.asset_keys.length > 0 && (
                     <div className="mt-3 flex gap-2 overflow-x-auto">
-                      {c.asset_keys.map((k) => (
-                        // eslint-disable-next-line @next/next/no-img-element -- aset privat lewat proxy BFF
-                        <img
-                          key={k}
-                          src={`/api/media?key=${encodeURIComponent(k)}`}
-                          alt="Gambar konten"
-                          loading="lazy"
-                          className="h-32 w-auto shrink-0 rounded-lg bg-slate-100 object-cover ring-1 ring-slate-200"
-                        />
-                      ))}
+                      {c.asset_keys.map((k) =>
+                        k.endsWith(".mp4") ? (
+                          <video
+                            key={k}
+                            src={`/api/media?key=${encodeURIComponent(k)}`}
+                            controls
+                            preload="metadata"
+                            className="h-64 w-auto shrink-0 rounded-lg bg-black ring-1 ring-slate-200"
+                          />
+                        ) : (
+                          // eslint-disable-next-line @next/next/no-img-element -- aset privat lewat proxy BFF
+                          <img
+                            key={k}
+                            src={`/api/media?key=${encodeURIComponent(k)}`}
+                            alt="Gambar konten"
+                            loading="lazy"
+                            className="h-32 w-auto shrink-0 rounded-lg bg-slate-100 object-cover ring-1 ring-slate-200"
+                          />
+                        ),
+                      )}
                     </div>
                   )}
                   <p className="mt-2 text-xs text-slate-400">{c.caption.length} karakter</p>

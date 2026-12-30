@@ -6,7 +6,7 @@ import { APPROVAL_LABEL, badge, dateTime, isUrgent, relative, SUBJECT_LABEL } fr
 import type { ApprovalItem, ApprovalStatus, Page } from "@/lib/types";
 
 const TABS: ApprovalStatus[] = ["PENDING", "APPROVED", "REJECTED", "REVISION", "SUPERSEDED", "EXPIRED"];
-const TYPES = ["content", "reply"] as const;
+const TYPES = ["content", "script", "reply"] as const;
 
 export default async function ApprovalsPage({
   searchParams,
@@ -46,6 +46,7 @@ export default async function ApprovalsPage({
         items={[
           { href: href({ type: null }), label: "Semua jenis", active: !type },
           { href: href({ type: "content" }), label: "Konten", active: type === "content" },
+          { href: href({ type: "script" }), label: "Naskah video", active: type === "script" },
           { href: href({ type: "reply" }), label: "Balasan lead", active: type === "reply" },
         ]}
       />

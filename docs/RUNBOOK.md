@@ -92,3 +92,11 @@ Meta App baru tidak lagi punya "Instagram login"; dipakai Unified login (Configu
 - Tombol darurat: `/autopilot komentar off` (komentar kembali draf AI + approval manual), `/autopilot off` (semua DM manual). `/autopilot` menampilkan status keduanya.
 - Ubah teks template: `COMMENT_TEMPLATE_TEXT` / `HANDOFF_TEXT` di `backend/app/core/reply_policy.py` (lewat commit/review; maks 300 karakter, tanpa angka/tautan), lalu deploy.
 - Meta mode Development: hanya akun ber-role di app yang memicu webhook.
+
+## 9. Generate gambar & video (sejak 2026-12-30, docs/MEDIA_ARCHITECTURE.md)
+- **Telegram:** `/gambar <brief>` (alias `/image`) → caption + gambar AI → approval (pratinjau foto). `/video <brief>` → naskah presenter AI → **approval naskah** ("🎬 Buat video", estimasi biaya) → video dibuat (±2–10 menit) → pratinjau video → approval akhir → posting Reels.
+- **Biaya terpisah:** `/cost` (Teks · Gambar · Video), web **Usage & biaya**. Limit: `/setlimit gambar 200rb`, `/setlimit video 1jt`, dan pastikan `/setlimit total` ≥ jumlah semuanya (mis. 1,8jt).
+- **Mode uji tanpa token (sekarang):** service **cost-gateway** → Variables → `MEDIA_PROVIDER=fake`. Gambar/video palsu (ditandai "uji" di Usage) mengalir lewat pipeline, ledger, budget, Telegram & dashboard; ig-gateway **menolak mempostingnya** (`FAKE_ASSET`). Jalankan ulang `deploy/railway/seed_staging.sql` (bagian 3b: tarif `fake-image`/`fake-video` + budget `image`/`video`).
+- **Saat token BytePlus ada (M4):** cost-gateway → `MEDIA_PROVIDER=byteplus`, `BYTEPLUS_API_KEY`, opsional `BYTEPLUS_BASE_URL`, `SEEDREAM_MODEL`, `SEEDANCE_MODEL`. Spike: 1 gambar + 1 video 5 detik, cek endpoint/field & tagihan, lalu ganti tarif SEMENTARA via `admin_cli price`.
+- **Video gagal "TIDAK PASTI" (MEDIA_UNKNOWN):** submit timeout; sistem TIDAK mengirim ulang (Seedance tanpa idempotency). Cek dashboard BytePlus; reservasi ditutup sweeper dengan biaya estimasi.
+- **FFmpeg** terpasang di image Docker backend (compose 1080×1920 h264/aac + validasi ffprobe). Video palsu tidak di-compose.

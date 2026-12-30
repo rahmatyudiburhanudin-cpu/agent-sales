@@ -16,6 +16,7 @@ Docker Compose me-mount setiap file **hanya** ke container pemiliknya (ARCHITECT
 | `costgw_admin_token` | api, cost-gateway | sama seperti di atas (terpisah dari token LLM; worker tidak memegangnya) |
 | `db_password_app_backup` | backup | `python -c "import secrets; print(secrets.token_urlsafe(24))"` (role `app_backup` = pg_read_all_data) |
 | `jwt_signing_key` | api | `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `byteplus_api_key` | cost-gateway (env `BYTEPLUS_API_KEY`) | BytePlus ModelArk → API Key. Gambar (Seedream) & video (Seedance). Hanya bila `MEDIA_PROVIDER=byteplus`; uji tanpa token: `MEDIA_PROVIDER=fake` |
 | `bff_token` | api + web (env `BFF_TOKEN`) | **Hanya bila web di luar jaringan privat (Vercel).** `python -c "import secrets; print(secrets.token_urlsafe(36))"` — nilai sama di kedua sisi |
 | `db_password_<role>` | container pemilik role | `python -c "import secrets; print(secrets.token_urlsafe(24))"` |
 | `redis_password_<user>` | container pemilik user | sama seperti di atas |

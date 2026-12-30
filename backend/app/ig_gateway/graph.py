@@ -60,6 +60,11 @@ class GraphClient:
         return self._call("POST", f"{ig_user_id}/media", media_type="CAROUSEL", children=",".join(children),
                           caption=caption)["id"]
 
+    def create_reel_container(self, ig_user_id: str, video_url: str, caption: str) -> str:
+        """Reels: Instagram mengunduh video dari URL (presigned); pemrosesan bisa beberapa menit (IN_PROGRESS)."""
+        return self._call("POST", f"{ig_user_id}/media", media_type="REELS", video_url=video_url, caption=caption,
+                          share_to_feed="true")["id"]
+
     def container_status(self, container_id: str) -> str:
         """FINISHED | IN_PROGRESS | ERROR | EXPIRED | PUBLISHED."""
         return str(self._call("GET", container_id, fields="status_code").get("status_code", ""))

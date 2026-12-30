@@ -100,6 +100,51 @@ def decided_approvals(ctx: Ctx) -> list[tuple[int, str]]:
     return out
 
 
+def script_decisions(ctx: Ctx) -> list[tuple[int, str]]:
+    """Naskah video (SCRIPT_APPROVAL) yang sudah diputuskan: APPROVED → buat video; REVISION → tulis ulang;
+    REJECTED → selesai."""
+    rows = ctx.conn.execute(
+        "SELECT p.id, c.id, a.id, a.status, a.note FROM content_items c "
+        "JOIN pipeline_runs p ON p.kind = 'content' AND p.ref_id = c.id "
+        "JOIN LATERAL (SELECT id, status, note FROM approvals WHERE subject_type = 'script' AND subject_id = c.id "
+        "              ORDER BY id DESC LIMIT 1) a ON true "
+        "WHERE c.status = 'SCRIPT_APPROVAL' AND a.status IN ('APPROVED', 'REJECTED', 'REVISION')").fetchall()
+    out = []
+    for rid, cid, aid, status, note in rows:
+        def handle(rid=rid, cid=cid, status=status, note=note) -> str:
+            if status == "REVISION":
+                return start_revision(ctx, rid, note or "perbaiki naskah sesuai catatan approver")
+            if status == "REJECTED":
+                with ctx.conn.transaction():
+                    ctx.conn.execute("UPDATE content_items SET status = 'REJECTED' WHERE id = %s", (cid,))
+                    ctx.conn.execute("UPDATE pipeline_runs SET status = 'REJECTED', finished_at = now() WHERE id = %s",
+                                     (rid,))
+                return "REJECTED"
+            ctx.conn.execute("UPDATE pipeline_runs SET status = 'VIDEO_GENERATING' WHERE id = %s", (rid,))
+            ctx.conn.execute("UPDATE content_items SET status = 'VIDEO_GENERATING' WHERE id = %s", (cid,))
+            return resume_run(ctx, rid)   # → submit_video (BudgetBlocked ditangani resume_run)
+        out.append((aid, _with_run_lock(ctx, rid, handle)))
+    return out
+
+
+VIDEO_POLL_S = 20
+_video_last_poll: dict[int, float] = {}
+
+
+def video_runs(ctx: Ctx, now: float | None = None) -> list[tuple[int, str]]:
+    """Run VIDEO_GENERATING: poll status video (maks tiap 20 dtk per run) → simpan → compose → approval akhir."""
+    from .content_pipeline import advance_video
+    now = now or time.time()
+    out = []
+    for (rid,) in ctx.conn.execute("SELECT id FROM pipeline_runs WHERE kind = 'content' AND status = 'VIDEO_GENERATING' "
+                                   "ORDER BY id LIMIT 5").fetchall():
+        if now - _video_last_poll.get(rid, 0) < VIDEO_POLL_S:
+            continue
+        _video_last_poll[rid] = now
+        out.append((rid, _with_run_lock(ctx, rid, lambda rid=rid: advance_video(ctx, rid))))
+    return out
+
+
 def blocked_runs(ctx: Ctx) -> list[str]:
     ids = [r[0] for r in ctx.conn.execute(
         "SELECT id FROM pipeline_runs WHERE kind = 'content' AND status = 'BLOCKED_BUDGET' "
@@ -389,7 +434,8 @@ def retention_job(dsn: str, publisher: Publisher | None) -> bool:
 
 
 def tick(ctx: Ctx) -> dict[str, Any]:
-    return {"briefs": new_briefs(ctx), "decisions": decided_approvals(ctx), "blocked": blocked_runs(ctx),
+    return {"briefs": new_briefs(ctx), "decisions": decided_approvals(ctx), "scripts": script_decisions(ctx),
+            "videos": video_runs(ctx), "blocked": blocked_runs(ctx),
             "stale": stale_content(ctx), "published": scheduled_publish(ctx), "deleted": delete_requests(ctx),
             "lead_events": lead_events(ctx), "lead_runs": lead_due(ctx), "autopilot": autopilot_due(ctx),
             "lead_replies": lead_decisions(ctx),
