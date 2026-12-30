@@ -23,7 +23,7 @@ Legenda: `[x]` selesai & teruji · `[~]` sebagian · `[ ]` belum
 | Callback hapus data Meta | ✅ diproses (migrasi 0016) — sebelumnya hanya dicatat & dilewati |
 | Pengingat approval sisa < 2 jam | ✅ Telegram (sekali per approval, dengan tombol) |
 | Saldo Anthropic | ⛔ **habis** (key valid, 2026-12-30). Mode TES kenari berakhir `LEAD_TEST_AGENTS_UNTIL=2026-12-31` → balasan lead butuh Claude |
-| Region Railway | semula Amsterdam (`ams`); pindah ke Singapura 2026-12-30 |
+| Region Railway | ✅ semua service + Postgres/Redis di Singapura (`asia-southeast1-eqsg3a`) sejak 2026-12-30, data utuh; TTFB dari Indonesia ±0,17–0,2 dtk (sebelumnya ±0,3 dtk di Amsterdam) |
 | Belum | mode cadangan/template saat AI/budget habis, batas biaya per percakapan, polling cadangan komentar/DM (ig-gateway belum punya endpoint baca), pembersihan `auth_login_failures`/sesi lama, App Review Meta, uji keamanan, M5 (subtitle/logo), deploy CloudPanel |
 
 ---|---|
